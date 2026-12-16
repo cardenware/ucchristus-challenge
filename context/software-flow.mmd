@@ -1,0 +1,32 @@
+flowchart TD
+    subgraph Processing["Processing each referral"]
+        A([Start]) --> B[Read ID, text, and age range]
+        B --> C{Is the input valid and non-empty?}
+        C -- No --> R[Send for human review]
+        C -- Yes --> D[Detect and redact names, national IDs (RUT), phone numbers, and email addresses]
+        D --> E{Is an external service configured?}
+        E -- No --> F[Classify locally with semantic KNN]
+        E -- Yes --> G[Send only the de-identified text]
+        G -- Response --> H[Receive the service proposal]
+        G -- Failure --> I[Apply the simple rule and mark fallback use]
+        F --> J[Normalize specialty, urgency, explanation, and confidence]
+        H --> J
+        I --> J
+        J --> K{Is there a red flag, uncertainty, low confidence, or disagreement?}
+        K -- Yes --> R
+        K -- No --> L{Is the output valid and free of personal data?}
+        L -- No --> R
+        L -- Yes --> M[Create a safe proposal]
+        R --> M
+        M --> N[Save one row per referral to salida.csv]
+        N --> O[A person reviews the proposal and makes the final decision]
+    end
+
+    subgraph Evaluation["Prototype evaluation"]
+        P[Use the 40 labeled referrals] --> Q[Evaluate the component and the simple rule]
+        Q --> S[Measure per-class errors, accuracy, and review rate]
+        S --> T{Was any Urgent referral classified as Regular?}
+        T -- Yes --> U[Review errors and adjust before acceptance]
+        T -- No --> V[Document results, 3 errors, and limitations in README]
+        U --> Q
+    end
