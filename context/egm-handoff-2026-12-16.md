@@ -20,7 +20,7 @@ Fecha: 2026-12-16
 
 ## Verificaciones registradas
 
-- Suite completa: 31 pruebas pasaron.
+- Suite completa: 34 pruebas pasaron; incluye generación del auxiliar, filtro por revisión, orden de urgentes, explicaciones por motivo, protección de texto personal y error de escritura.
 - Evaluación de 40 casos: 0/8 urgencias etiquetadas como Urgente propuestas como Regular.
 - Lote activo: 120 filas, con las cinco columnas requeridas.
 - Las 120 explicaciones verificadas tienen 30 palabras o menos y citan texto anonimizado.
@@ -37,14 +37,15 @@ Fecha: 2026-12-16
 - Privacidad: anonimización antes de procesar; verificada con los diez textos de prueba definidos. Esto no demuestra detección infalible de cualquier PII arbitraria.
 - Jefatura obtiene comparación numérica de KNN, regla simple e híbrido, más tres errores explicados en el README.
 
-**Parciales / pendientes:**
+**Cubiertas en el prototipo:**
 
-- La revisión humana se registra internamente, pero el CSV batch principal no tiene columna de revisión. En algunos casos la urgencia permanece `Urgente` aunque el registro indique que requiere revisión.
-- El motivo de revisión aparece en el JSON de `query` y en SQLite, pero no se entrega claramente junto al CSV batch para el médico revisor.
+- El CSV principal conserva exactamente sus cinco columnas. El batch genera `output/revision_revisores.csv`, solo con derivaciones que requieren revisión y enlazadas por `derivacion_id`.
+- El auxiliar incluye urgencia, banderas por dimensión y códigos estables con explicaciones en español. Los casos `Urgente` aparecen primero y mantienen `urgencia=Urgente` separado de `requiere_revision=true`.
+- El auxiliar se deriva de los resultados del lote, no del historial de SQLite, y no incluye texto clínico personal. No registra ni adjudica la decisión final del médico.
 
-## Objetivo sugerido para la siguiente sesión
+## Comportamiento del auxiliar de revisión
 
-Abordar las dos historias de usuario parciales sin cambiar el formato principal del CSV, que debe conservar exactamente sus cinco columnas. Evaluar y acordar una salida auxiliar de revisión identificada por `derivacion_id`, que muestre si requiere revisión y por qué. Aclarar también cómo presentar los casos que son Urgentes y, a la vez, requieren revisión humana. No se ha implementado esta salida auxiliar.
+El nombre y ubicación por defecto son `output/revision_revisores.csv`, junto a `output/salida.csv`; con `batch --output`, el auxiliar se escribe junto al CSV indicado. El lote devuelve error si no logra generar ambos archivos. Consulta `README.md` para el contrato y el comportamiento del comando.
 
 ## Criterio de término acordado
 

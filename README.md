@@ -108,12 +108,33 @@ Procesa las 120 derivaciones y crea el resultado principal:
 uv run derivaciones batch
 ```
 
-El archivo generado es `06_derivaciones/salida.csv`. Contiene una fila por
+El archivo generado es `output/salida.csv`. Contiene una fila por
 derivación y exactamente las columnas:
 
 ```text
 derivacion_id,especialidad,urgencia,explicacion,confianza
 ```
+
+El mismo comando también genera
+`output/revision_revisores.csv`, con una fila por derivación que
+requiere revisión humana. Se enlaza con el CSV principal mediante
+`derivacion_id`, conserva `urgencia` y `requiere_revision` como campos
+independientes y ordena primero los casos `Urgente`. Cada dimensión de revisión
+incluye un código estable y una explicación en español. El archivo no contiene
+el texto de las derivaciones ni datos personales. Si se usa `--output` con una
+ruta personalizada, el auxiliar se escribe junto al CSV principal con el mismo
+nombre `revision_revisores.csv`.
+
+Sus columnas son `derivacion_id`, `urgencia`, `requiere_revision`,
+`requiere_revision_especialidad`, `codigo_motivo_especialidad`,
+`motivo_especialidad`, `requiere_revision_urgencia`,
+`codigo_motivo_urgencia`, `motivo_urgencia`,
+`requiere_revision_adicional`, `codigo_motivo_adicional`,
+`motivo_adicional` y `reglas_urgencia`.
+
+El lote solo devuelve éxito si ambos archivos se pudieron generar. Si la
+escritura de cualquiera falla, el comando devuelve un error; no uses un archivo
+auxiliar anterior como resultado del lote fallido.
 
 Si Ollama no responde o el modelo no está instalado, el sistema aplica la regla
 determinística local y registra el uso de respaldo en las tablas de diagnóstico

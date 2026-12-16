@@ -35,8 +35,52 @@ from src.infrastructure.sqlite_vec import ReferralVectorIndex, VectorIndexError
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_REFERRALS = ROOT / "06_derivaciones" / "derivaciones.csv"
 DEFAULT_LABELS = ROOT / "06_derivaciones" / "etiquetas.csv"
-DEFAULT_OUTPUT = ROOT / "06_derivaciones" / "salida.csv"
+DEFAULT_OUTPUT = ROOT / "output" / "salida.csv"
+REVIEW_OUTPUT_NAME = "revision_revisores.csv"
 DEFAULT_DATABASE = ROOT / "derivaciones.sqlite"
+
+REVIEW_OUTPUT_FIELDS = [
+    "derivacion_id",
+    "urgencia",
+    "requiere_revision",
+    "requiere_revision_especialidad",
+    "codigo_motivo_especialidad",
+    "motivo_especialidad",
+    "requiere_revision_urgencia",
+    "codigo_motivo_urgencia",
+    "motivo_urgencia",
+    "requiere_revision_adicional",
+    "codigo_motivo_adicional",
+    "motivo_adicional",
+    "reglas_urgencia",
+]
+
+REVIEW_REASON_EXPLANATIONS = {
+    "specialty:low_similarity": (
+        "Los casos etiquetados más similares no son suficientemente "
+        "cercanos; confirme la especialidad propuesta."
+    ),
+    "specialty:no_clear_specialty_majority": (
+        "Los casos similares no coinciden en una mayoría suficiente; "
+        "confirme la especialidad propuesta."
+    ),
+    "specialty:tie": (
+        "Hay un empate entre las especialidades sugeridas; confirme "
+        "manualmente la especialidad."
+    ),
+    "specialty:fallback_ambiguous": (
+        "Las reglas locales no determinaron claramente la especialidad; "
+        "confirme la propuesta."
+    ),
+    "urgency:guide_requires_review": (
+        "La guía de urgencia requiere una revisión humana para confirmar "
+        "la prioridad propuesta."
+    ),
+    "other:redaction_failure": (
+        "El texto no pudo anonimizarse con seguridad; revise el caso por "
+        "un canal protegido."
+    ),
+}
 
 
 def _source_hash(referral_path: Path, label_path: Path) -> str:
@@ -385,30 +429,153 @@ def process_referral(
 def write_output(results: Iterable[dict[str, object]], output_path: Path) -> None:
     """Write a validated batch CSV atomically."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = output_path.with_suffix(".csv.tmp")
-    with temporary_path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(
-            handle,
-            fieldnames=[
-                "derivacion_id",
-                "especialidad",
-                "urgencia",
-                "explicacion",
-                "confianza",
-            ],
-        )
-        writer.writeheader()
-        for result in results:
-            explanation = str(result["explicacion"])
-            if len(explanation.split()) > 30:
-                raise ValueError("Explanation exceeds 30 words.")
-            writer.writerow(
-                {
-                    field: result[field]
-                    for field in writer.fieldnames
-                }
+    temporary_path = output_path.with_name(f"{output_path.name}.tmp")
+    try:
+        with temporary_path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(
+                handle,
+                fieldnames=[
+                    "derivacion_id",
+                    "especialidad",
+                    "urgencia",
+                    "explicacion",
+                    "confianza",
+                ],
             )
-    temporary_path.replace(output_path)
+            writer.writeheader()
+            for result in results:
+                explanation = str(result["explicacion"])
+                if len(explanation.split()) > 30:
+                    raise ValueError("Explanation exceeds 30 words.")
+                writer.writerow(
+                    {
+                        field: result[field]
+                        for field in writer.fieldnames
+                    }
+                )
+        temporary_path.replace(output_path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
+def _review_reason_dimension(reason: str) -> tuple[str, str]:
+    if reason == "redaction_failure":
+        return "other", f"other:{reason}"
+    dimension, separator, code = reason.partition(":")
+    if not separator or dimension not in {"specialty", "urgency"} or not code:
+        raise ValueError(f"Unknown review reason code: {reason}")
+    return dimension, f"{dimension}:{code}"
+
+
+def _review_explanation(
+    code: str,
+    result: dict[str, object],
+) -> str:
+    explanation = REVIEW_REASON_EXPLANATIONS.get(code)
+    if explanation is None:
+        raise ValueError(f"No Spanish explanation configured for {code}.")
+
+    if code == "urgency:guide_requires_review":
+        rule_ids = tuple(result.get("_guide_rule_ids", ()))
+        urgency = result["urgencia"]
+        if urgency == "Urgente":
+            explanation = (
+                "La guía activó una regla urgente; confirme la prioridad "
+                "propuesta."
+            )
+        elif not rule_ids:
+            explanation = (
+                "La guía no encontró una regla concluyente; confirme "
+                "manualmente la prioridad."
+            )
+        elif len({str(rule_id)[0] for rule_id in rule_ids}) > 1:
+            explanation = (
+                "La guía activó reglas de distintas prioridades; resuelva "
+                "la discrepancia manualmente."
+            )
+    return explanation
+
+
+def _review_output_rows(
+    results: Iterable[dict[str, object]],
+) -> list[dict[str, object]]:
+    rows = []
+    for result in results:
+        flags = {
+            "specialty": bool(result["_specialty_requires_review"]),
+            "urgency": bool(result["_urgency_requires_review"]),
+            "other": bool(result["_other_requires_review"]),
+        }
+        requires_review = bool(result["_requires_review"])
+        raw_reasons = str(result.get("_review_reason") or "")
+        if requires_review != any(flags.values()):
+            raise ValueError("Overall review flag does not match its dimensions.")
+        if not requires_review:
+            if raw_reasons:
+                raise ValueError("Review reason exists without review flags.")
+            continue
+
+        reasons: dict[str, tuple[str, str]] = {}
+        for raw_reason in filter(None, raw_reasons.split(";")):
+            dimension, code = _review_reason_dimension(raw_reason)
+            if dimension in reasons:
+                raise ValueError(
+                    f"Multiple review reason codes for {dimension}."
+                )
+            reasons[dimension] = (
+                code,
+                _review_explanation(code, result),
+            )
+
+        for dimension, requires_review in flags.items():
+            if requires_review != (dimension in reasons):
+                raise ValueError(
+                    f"Review flag and reason do not match for {dimension}."
+                )
+
+        row: dict[str, object] = {
+            "derivacion_id": result["derivacion_id"],
+            "urgencia": result["urgencia"],
+            "requiere_revision": "true",
+            "requiere_revision_especialidad": str(flags["specialty"]).lower(),
+            "requiere_revision_urgencia": str(flags["urgency"]).lower(),
+            "requiere_revision_adicional": str(flags["other"]).lower(),
+            "reglas_urgencia": ";".join(
+                str(rule_id) for rule_id in result.get("_guide_rule_ids", ())
+            ),
+        }
+        suffixes = {
+            "specialty": "especialidad",
+            "urgency": "urgencia",
+            "other": "adicional",
+        }
+        for dimension, suffix in suffixes.items():
+            code, explanation = reasons.get(dimension, ("", ""))
+            row[f"codigo_motivo_{suffix}"] = code
+            row[f"motivo_{suffix}"] = explanation
+        rows.append(row)
+
+    return sorted(rows, key=lambda row: row["urgencia"] != "Urgente")
+
+
+def write_review_output(
+    results: Iterable[dict[str, object]],
+    output_path: Path,
+) -> None:
+    """Write the privacy-safe batch review CSV atomically."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = output_path.with_name(f"{output_path.name}.tmp")
+    try:
+        with temporary_path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(
+                handle,
+                fieldnames=REVIEW_OUTPUT_FIELDS,
+            )
+            writer.writeheader()
+            writer.writerows(_review_output_rows(results))
+        temporary_path.replace(output_path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
 
 
 def _diagnostic_values(result: dict[str, object]) -> dict[str, object]:
@@ -455,7 +622,12 @@ def run_batch(
     model: str,
     base_url: str,
 ) -> int:
-    """Process all referrals and write salida.csv."""
+    """Process all referrals and write both batch CSV outputs."""
+    review_output_path = output_path.with_name(REVIEW_OUTPUT_NAME)
+    if output_path.resolve() == review_output_path.resolve():
+        print("Batch and review output paths must be different.")
+        return 2
+
     referrals = load_referrals(referral_path)
     labels = load_labels(label_path)
     provider = _embedding_provider(model, base_url)
@@ -476,6 +648,14 @@ def run_batch(
     except VectorIndexError:
         index = None
 
+    try:
+        review_output_path.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"Could not clear the previous review output: {exc}")
+        if index is not None:
+            index.close()
+        return 1
+
     results = []
     active_index = index
     for referral in referrals:
@@ -491,7 +671,12 @@ def run_batch(
             active_index.write_diagnostic(_diagnostic_values(result))
     if active_index is not None:
         active_index.close()
-    write_output(results, output_path)
+    try:
+        write_output(results, output_path)
+        write_review_output(results, review_output_path)
+    except (OSError, ValueError) as exc:
+        print(f"Batch output failed: {exc}")
+        return 1
     return 0
 
 
@@ -1082,7 +1267,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     subparsers.add_parser("init", help="Initialize the labeled vector index.")
-    subparsers.add_parser("batch", help="Write salida.csv for all referrals.")
+    subparsers.add_parser("batch", help="Write batch CSV outputs for all referrals.")
     subparsers.add_parser("evaluate", help="Evaluate the 40 labeled referrals.")
 
     query = subparsers.add_parser("query", help="Classify one referral.")

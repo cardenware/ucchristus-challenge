@@ -15,11 +15,13 @@ from unittest.mock import Mock, patch
 from src.anonymizer import AnonymizationError, _load_nlp, anonymize
 from src.challenge import (
     _explanation,
+    build_parser,
     initialize_index,
     process_referral,
     run_batch,
     run_evaluation,
     run_query,
+    write_review_output,
 )
 from src.core.classifier import Neighbor
 from src.core.urgency import evaluate_fallback
@@ -34,6 +36,15 @@ LABELS = ROOT / "06_derivaciones" / "etiquetas.csv"
 
 
 class TestReferralEvaluation(unittest.TestCase):
+    def test_batch_default_output_is_root_output_directory(self):
+        args = build_parser().parse_args(["batch"])
+
+        self.assertEqual(args.output, ROOT / "output" / "salida.csv")
+        self.assertEqual(
+            args.output.with_name("revision_revisores.csv"),
+            ROOT / "output" / "revision_revisores.csv",
+        )
+
     def test_explanation_quotes_clinical_evidence_and_fallback(self):
         explanation = _explanation(
             "Derivación desde atención primaria. "
@@ -148,6 +159,43 @@ class TestReferralEvaluation(unittest.TestCase):
                     "confianza",
                 ],
             )
+            review_output = output.with_name("revision_revisores.csv")
+            with review_output.open(
+                "r",
+                encoding="utf-8",
+                newline="",
+            ) as handle:
+                review_rows = list(csv.DictReader(handle))
+            self.assertTrue(review_rows)
+            self.assertTrue(
+                all(row["requiere_revision"] == "true" for row in review_rows)
+            )
+            for row in review_rows:
+                for suffix in ("especialidad", "urgencia", "adicional"):
+                    if row[f"requiere_revision_{suffix}"] == "true":
+                        self.assertTrue(row[f"codigo_motivo_{suffix}"])
+                        self.assertTrue(row[f"motivo_{suffix}"])
+            self.assertTrue(
+                set(row["derivacion_id"] for row in review_rows)
+                <= set(row["derivacion_id"] for row in rows)
+            )
+            review_ids = [row["derivacion_id"] for row in review_rows]
+            self.assertEqual(len(review_ids), len(set(review_ids)))
+            first_non_urgent = next(
+                (
+                    index
+                    for index, row in enumerate(review_rows)
+                    if row["urgencia"] != "Urgente"
+                ),
+                len(review_rows),
+            )
+            self.assertFalse(
+                any(
+                    row["urgencia"] == "Urgente"
+                    for row in review_rows[first_non_urgent:]
+                )
+            )
+            self.assertNotIn("texto", review_rows[0])
             with closing(sqlite3.connect(database)) as connection:
                 (
                     count,
@@ -180,6 +228,154 @@ class TestReferralEvaluation(unittest.TestCase):
             self.assertGreater(urgency_review_count, 0)
             self.assertEqual(other_review_count, 0)
             self.assertEqual(inconsistent_review_count, 0)
+
+    def test_review_output_filters_and_orders_urgent_reasons(self):
+        def result(
+            referral_id,
+            urgency,
+            requires_review,
+            specialty_review,
+            urgency_review,
+            reason,
+            rule_ids=(),
+            other_review=False,
+        ):
+            return {
+                "derivacion_id": referral_id,
+                "urgencia": urgency,
+                "_requires_review": requires_review,
+                "_specialty_requires_review": specialty_review,
+                "_urgency_requires_review": urgency_review,
+                "_other_requires_review": other_review,
+                "_review_reason": reason,
+                "_guide_rule_ids": rule_ids,
+                "_text": "correo privado persona@example.invalid",
+            }
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "revision_revisores.csv"
+            write_review_output(
+                [
+                    result(
+                        "DER-REGULAR",
+                        "Revisión humana",
+                        True,
+                        True,
+                        False,
+                        "specialty:low_similarity",
+                    ),
+                    result(
+                        "DER-URGENT",
+                        "Urgente",
+                        True,
+                        True,
+                        True,
+                        "specialty:tie;urgency:guide_requires_review",
+                        ("U-01",),
+                    ),
+                    result(
+                        "DER-CLEAR",
+                        "Regular",
+                        False,
+                        False,
+                        False,
+                        None,
+                    ),
+                    result(
+                        "DER-REDACTION",
+                        "Revisión humana",
+                        True,
+                        False,
+                        False,
+                        "redaction_failure",
+                        other_review=True,
+                    ),
+                ],
+                output,
+            )
+
+            with output.open("r", encoding="utf-8", newline="") as handle:
+                rows = list(csv.DictReader(handle))
+
+            content = output.read_text(encoding="utf-8")
+
+        self.assertEqual(
+            [row["derivacion_id"] for row in rows],
+            ["DER-URGENT", "DER-REGULAR", "DER-REDACTION"],
+        )
+        self.assertEqual(rows[0]["urgencia"], "Urgente")
+        self.assertEqual(rows[0]["requiere_revision"], "true")
+        self.assertEqual(rows[0]["requiere_revision_urgencia"], "true")
+        self.assertEqual(rows[0]["codigo_motivo_especialidad"], "specialty:tie")
+        self.assertTrue(rows[0]["motivo_especialidad"])
+        self.assertEqual(
+            rows[0]["codigo_motivo_urgencia"],
+            "urgency:guide_requires_review",
+        )
+        self.assertTrue(rows[0]["motivo_urgencia"])
+        self.assertIn("La guía activó", rows[0]["motivo_urgencia"])
+        self.assertEqual(rows[0]["reglas_urgencia"], "U-01")
+        self.assertIn("Los casos etiquetados", rows[1]["motivo_especialidad"])
+        self.assertEqual(
+            rows[2]["codigo_motivo_adicional"],
+            "other:redaction_failure",
+        )
+        self.assertIn("anonimizarse", rows[2]["motivo_adicional"])
+        self.assertNotIn("persona@example.invalid", content)
+
+    def test_review_output_rejects_unmapped_reason(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "revision_revisores.csv"
+            result = {
+                "derivacion_id": "DER-UNKNOWN",
+                "urgencia": "Revisión humana",
+                "_requires_review": True,
+                "_specialty_requires_review": True,
+                "_urgency_requires_review": False,
+                "_other_requires_review": False,
+                "_review_reason": "specialty:new_reason",
+                "_guide_rule_ids": (),
+            }
+
+            with self.assertRaisesRegex(
+                ValueError,
+                "No Spanish explanation configured",
+            ):
+                write_review_output([result], output)
+
+            self.assertFalse(output.exists())
+            self.assertFalse(output.with_name(f"{output.name}.tmp").exists())
+
+    @patch(
+        "src.challenge.write_review_output",
+        side_effect=OSError("disk full"),
+    )
+    @patch("src.challenge._embedding_provider")
+    def test_batch_reports_review_output_write_failure(
+        self,
+        embedding_provider,
+        _write_review_output_mock,
+    ):
+        embedding_provider.return_value = None
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "salida.csv"
+            review_output = output.with_name("revision_revisores.csv")
+            review_output.write_text("stale report", encoding="utf-8")
+            database = Path(directory) / "derivaciones.sqlite"
+            console = io.StringIO()
+            with redirect_stdout(console):
+                exit_code = run_batch(
+                    REFERRALS,
+                    LABELS,
+                    database,
+                    output,
+                    "embeddinggemma-2:latest",
+                    "http://localhost:11434",
+                )
+
+            self.assertEqual(exit_code, 1)
+            self.assertIn("Batch output failed", console.getvalue())
+            self.assertFalse(review_output.exists())
 
     @patch("src.challenge._embedding_provider")
     def test_index_rebuilds_when_source_hash_changes(self, embedding_provider):
@@ -326,6 +522,9 @@ class TestReferralEvaluation(unittest.TestCase):
                 )
             }
             persisted = output.read_text(encoding="utf-8")
+            persisted += output.with_name(
+                "revision_revisores.csv"
+            ).read_text(encoding="utf-8")
             persisted += database.read_bytes().decode(
                 "latin-1",
                 errors="ignore",

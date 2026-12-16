@@ -85,7 +85,7 @@ A semantic match alone cannot safely determine urgency. It can also mislead a re
 
 ## Technical Plan (Architecture)
 
-The batch command is the primary entry point. It reads `06_derivaciones/derivaciones.csv`, joins the 40 labels from `06_derivaciones/etiquetas.csv`, and writes `salida.csv` with one row per referral. The point-query command accepts a text value through the terminal and returns the same proposal contract without changing the persistent index.
+The batch command is the primary entry point. It reads `06_derivaciones/derivaciones.csv`, joins the 40 labels from `06_derivaciones/etiquetas.csv`, and writes `output/salida.csv` plus `output/revision_revisores.csv`. The primary CSV has one row per referral; the review CSV contains only referrals requiring human review. The point-query command accepts a text value through the terminal and returns the same proposal contract without changing the persistent index.
 
 Each referral follows one processing path:
 
@@ -111,7 +111,7 @@ Local urgency-guide rules
 Final proposal or human review
         |
         v
-salida.csv or terminal response
+output/salida.csv + output/revision_revisores.csv or terminal response
 ```
 
 The redaction module receives raw text and returns redacted text with placeholders. It combines the existing spaCy `es_core_news_lg` entity model with RUT, phone, and email regexes. It merges overlapping ranges deterministically and fails closed if the spaCy model or a required regex validation component cannot run. Before any LangChain, SQLite, explanation, log, or CSV operation, it verifies that the 10 PII-bearing cases in the supplied test matrix remain free of original RUT, phone, email, and known person values.
@@ -330,11 +330,11 @@ The CLI provides batch, point-query, index, update, and evaluation operations. R
 *   **Proposed Changes**: Implement leave-one-out classification over the 40 labeled referrals; verify the no-Urgent-to-Regular rule, confusion matrices, per-class metrics, cosine-score distribution, review rate, fallback count, and three explained errors. Include explicit negation cases and guide/KNN contradictions.
 *   **Reason**: The evaluation sample is small and must exclude the evaluated row from its neighborhood.
 
-### 14. `06_derivaciones/salida.csv` (Generate)
+### 14. `output/salida.csv` and `output/revision_revisores.csv` (Generate)
 
-*   **Type / Scope**: Primary runtime output.
-*   **Proposed Changes**: Produce one row per input referral with exactly `derivacion_id`, `especialidad`, `urgencia`, `explicacion`, and `confianza`. Write atomically after validation. Add no PII or internal diagnostics to this file.
-*   **Reason**: This is the batch result consumed by the challenge evaluator.
+*   **Type / Scope**: Primary and reviewer-facing batch outputs.
+*   **Proposed Changes**: Produce `output/salida.csv` with one row per input referral and exactly `derivacion_id`, `especialidad`, `urgencia`, `explicacion`, and `confianza`. Produce `output/revision_revisores.csv` with review-required referrals only. Write both from the same batch results; add no PII or internal diagnostics to the primary CSV.
+*   **Reason**: The primary CSV is consumed by the challenge evaluator; the auxiliary CSV gives the medical reviewer review flags and reasons.
 
 ### 15. `README.md` (Modify)
 
