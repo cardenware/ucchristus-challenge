@@ -31,6 +31,14 @@ class TestUrgencyRules(unittest.TestCase):
         self.assertEqual(decision.urgency, "Urgente")
         self.assertIn("U-03", decision.matched_rule_ids)
 
+    def test_black_stools_are_treated_as_digestive_bleeding(self):
+        decision = evaluate_urgency(
+            "Deposiciones negras y mareos desde hace dos días."
+        )
+
+        self.assertEqual(decision.urgency, "Urgente")
+        self.assertIn("U-03", decision.matched_rule_ids)
+
     def test_preferent_guide_with_regular_semantics_stays_preferent(self):
         guide = evaluate_urgency(
             "Dificultad progresiva para tragar desde hace seis semanas."
@@ -64,6 +72,8 @@ class TestFallback(unittest.TestCase):
         self.assertEqual(decision.urgency, "Urgente")
         self.assertEqual(decision.specialty, "Traumatología")
         self.assertTrue(decision.requires_review)
+        self.assertFalse(decision.specialty_requires_review)
+        self.assertTrue(decision.urgency_requires_review)
 
     def test_clear_routine_text_has_regular_fallback(self):
         decision = evaluate_fallback(
@@ -71,6 +81,16 @@ class TestFallback(unittest.TestCase):
         )
 
         self.assertEqual(decision.urgency, "Regular")
+
+    def test_ambiguous_fallback_specialty_requires_review(self):
+        decision = evaluate_fallback(
+            "Dolor de pecho y dificultad progresiva para tragar."
+        )
+
+        self.assertEqual(decision.specialty, "Otra")
+        self.assertTrue(decision.requires_review)
+        self.assertTrue(decision.specialty_requires_review)
+        self.assertFalse(decision.urgency_requires_review)
 
     def test_multiple_specialty_keywords_require_review(self):
         specialty = fallback_specialty(

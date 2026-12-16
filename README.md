@@ -87,17 +87,18 @@ uv sync
 
 ## Preparar el índice semántico
 
-Inicializa una sola vez las 40 derivaciones etiquetadas:
+Prepara el índice usando exclusivamente las 40 derivaciones etiquetadas:
 
 ```powershell
 uv run derivaciones init
 ```
 
 Este comando genera los embeddings con Ollama y los guarda junto con sus
-etiquetas en `derivaciones.sqlite`.
+etiquetas en `derivaciones.sqlite`. Si la fuente, el modelo, la versión de
+anonimización, las reglas de urgencia o el esquema cambiaron, reconstruye el
+índice; si siguen iguales, lo reutiliza.
 
-Ejecuta `init` nuevamente si cambian las derivaciones etiquetadas, el modelo,
-la configuración de redacción o el esquema del índice.
+Puedes ejecutar `init` cada vez que quieras comprobar y actualizar el índice.
 
 ## Generar el resultado principal
 
@@ -116,7 +117,8 @@ derivacion_id,especialidad,urgencia,explicacion,confianza
 
 Si Ollama no responde o el modelo no está instalado, el sistema aplica la regla
 determinística local y registra el uso de respaldo en las tablas de diagnóstico
-SQLite.
+SQLite. En el CSV, la explicación comienza con `Respaldo local.` cuando se usó
+esa ruta.
 
 ## Consultar una derivación
 
@@ -133,6 +135,10 @@ uv run derivaciones query
 ```
 
 El resultado se muestra como JSON en la terminal.
+El JSON indica si se usó el respaldo, si se requiere revisión global y si la
+revisión corresponde a especialidad, urgencia u otro motivo, como un fallo de
+anonimización. SQLite guarda esas marcas en `diagnostics`; `requires_review`
+es la unión de las tres.
 
 ## Evaluar el componente
 
@@ -143,4 +149,42 @@ uv run derivaciones evaluate
 ```
 
 La evaluación usa las 40 derivaciones etiquetadas, excluye la fila evaluada de
-sus vecinos y compara el componente con la regla simple.
+sus vecinos y compara el componente con la regla simple. La medición registrada
+con `embeddinggemma-2:latest` fue:
+
+| Métrica (40 casos) | KNN + guía | Respaldo por palabras clave |
+|---|---:|---:|
+| Especialidad exacta | 57,5 % (23/40) | 57,5 % (23/40) |
+| Urgencia exacta | 20 % (8/40) | 30 % (12/40) |
+| Urgentes clasificados como Regular | 0/8 | 0/8 |
+| Casos marcados para revisión humana | 38/40 | 33/40 |
+| Revisión de especialidad | 26/40 | 14/40 |
+| Revisión de urgencia | 33/40 | 33/40 |
+| Cobertura sin revisión | 5 % (2/40) | 17,5 % (7/40) |
+| Exactitud de especialidad sin revisión | 50 % (1/2) | 57,1 % (4/7) |
+| Exactitud de urgencia sin revisión | 100 % (2/2) | 85,7 % (6/7) |
+
+La exactitud de urgencia cuenta `Revisión humana` como distinta de las etiquetas
+Urgente/Preferente/Regular; por eso penaliza las derivaciones seguras que el
+sistema no pudo resolver automáticamente. El conteo de revisión es por caso,
+sin sumar por separado las dudas de especialidad y urgencia; los conteos por
+dimensión sí pueden solaparse. La exactitud "sin revisión" considera solo los
+casos en que ninguna dimensión pidió revisión. `evaluate` también imprime
+matrices de confusión (`component_confusion` y `baseline_confusion`): cada fila
+es la etiqueta real y cada columna la propuesta. La prioridad es no rebajar
+una urgencia etiquetada como urgente a Regular. La cobertura de KNN es solo
+5 %, y la exactitud de especialidad es limitada; estos resultados no respaldan
+uso autónomo ni clínico.
+
+Tres errores de especialidad observados:
+
+| Derivación | Etiqueta | KNN | Regla simple | Análisis |
+|---|---|---|---|---|
+| DER-018 | Otra | Dermatología | Otra | El texto solicita inmunología por rinitis alérgica. La regla simple reconoce inmunología como Otra; con 40 ejemplos, el KNN lo asocia a dermatología y no hay vecinos con la especialidad específica. |
+| DER-021 | Salud mental | Gastroenterología | Salud mental | El motivo es depresión estable. La regla simple encuentra esa palabra, mientras que los textos plantilla compartidos con otros casos dominan la votación de vecinos. |
+| DER-028 | Salud mental | Traumatología | Salud mental | La derivación pide manejo del estrés laboral. La palabra clave permite acertar, pero los vecinos no alcanzan una mayoría clara y producen una especialidad incorrecta. |
+
+Las cifras dependen de este conjunto ficticio y pequeño. La revisión humana
+reduce el riesgo de aceptar una propuesta incierta, pero no compensa la baja
+exactitud ni reemplaza la revisión del personal clínico. La confianza es una
+similitud coseno, no una probabilidad.

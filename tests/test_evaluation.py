@@ -1,17 +1,28 @@
 """End-to-end and evaluation checks for the referral prototype."""
 
 import csv
+import io
+import json
+from contextlib import closing, redirect_stdout
 from pathlib import Path
 import re
+import sqlite3
 import tempfile
 from types import SimpleNamespace
-from unittest.mock import patch
 import unittest
+from unittest.mock import Mock, patch
 
-from src.anonymizer import anonymize
-from src.challenge import run_batch
+from src.anonymizer import AnonymizationError, _load_nlp, anonymize
+from src.challenge import (
+    _explanation,
+    initialize_index,
+    run_batch,
+    run_evaluation,
+    run_query,
+)
 from src.core.urgency import evaluate_fallback
 from src.infrastructure.loaders import load_labels, load_referrals
+from src.infrastructure.sqlite_vec import ReferralVectorIndex
 from src.core.preprocessing import PATTERNS
 
 
@@ -21,6 +32,19 @@ LABELS = ROOT / "06_derivaciones" / "etiquetas.csv"
 
 
 class TestReferralEvaluation(unittest.TestCase):
+    def test_explanation_quotes_clinical_evidence_and_fallback(self):
+        explanation = _explanation(
+            "Derivación desde atención primaria. "
+            "Psoriasis extensa que no responde al tratamiento tópico.",
+            "Dermatología",
+            "Revisión humana",
+            fallback=True,
+        )
+
+        self.assertIn("Psoriasis extensa", explanation)
+        self.assertIn("Respaldo local.", explanation)
+        self.assertLessEqual(len(explanation.split()), 30)
+
     @patch("src.anonymizer._load_nlp")
     def test_ten_pii_referrals_leave_no_contact_values(self, load_nlp):
         load_nlp.return_value.return_value = SimpleNamespace(ents=[])
@@ -80,6 +104,12 @@ class TestReferralEvaluation(unittest.TestCase):
             with output.open("r", encoding="utf-8", newline="") as handle:
                 rows = list(csv.DictReader(handle))
             self.assertEqual(len(rows), 120)
+            self.assertTrue(
+                all(
+                    row["explicacion"].startswith("Respaldo local.")
+                    for row in rows
+                )
+            )
             self.assertEqual(
                 list(rows[0]),
                 [
@@ -90,6 +120,286 @@ class TestReferralEvaluation(unittest.TestCase):
                     "confianza",
                 ],
             )
+            with closing(sqlite3.connect(database)) as connection:
+                (
+                    count,
+                    fallback_count,
+                    review_count,
+                    specialty_review_count,
+                    urgency_review_count,
+                    other_review_count,
+                    inconsistent_review_count,
+                ) = connection.execute(
+                    """
+                    SELECT COUNT(*), SUM(fallback), SUM(requires_review),
+                           SUM(specialty_requires_review),
+                           SUM(urgency_requires_review),
+                           SUM(other_requires_review),
+                           SUM(
+                               requires_review != (
+                                   specialty_requires_review
+                                   OR urgency_requires_review
+                                   OR other_requires_review
+                               )
+                           )
+                    FROM diagnostics
+                    """
+                ).fetchone()
+            self.assertEqual(count, 120)
+            self.assertEqual(fallback_count, 120)
+            self.assertGreater(review_count, 0)
+            self.assertGreater(specialty_review_count, 0)
+            self.assertGreater(urgency_review_count, 0)
+            self.assertEqual(other_review_count, 0)
+            self.assertEqual(inconsistent_review_count, 0)
+
+    @patch("src.challenge._embedding_provider")
+    def test_index_rebuilds_when_source_hash_changes(self, embedding_provider):
+        provider = SimpleNamespace(
+            embed_documents=Mock(
+                side_effect=lambda texts: [[1.0, 0.0] for _ in texts]
+            )
+        )
+        embedding_provider.return_value = provider
+        with tempfile.TemporaryDirectory() as directory:
+            referrals = Path(directory) / "derivaciones.csv"
+            labels = Path(directory) / "etiquetas.csv"
+            database = Path(directory) / "derivaciones.sqlite"
+            referrals.write_bytes(REFERRALS.read_bytes())
+            labels.write_bytes(LABELS.read_bytes())
+
+            self.assertTrue(
+                initialize_index(
+                    referrals,
+                    labels,
+                    database,
+                    "test-model",
+                    "http://localhost:11434",
+                )
+            )
+            self.assertFalse(
+                initialize_index(
+                    referrals,
+                    labels,
+                    database,
+                    "test-model",
+                    "http://localhost:11434",
+                )
+            )
+            labels.write_bytes(labels.read_bytes() + b"\n")
+            self.assertTrue(
+                initialize_index(
+                    referrals,
+                    labels,
+                    database,
+                    "test-model",
+                    "http://localhost:11434",
+                )
+            )
+            with ReferralVectorIndex(database) as index:
+                index.connection.execute("DROP TABLE referral_vectors")
+                index.connection.commit()
+            self.assertTrue(
+                initialize_index(
+                    referrals,
+                    labels,
+                    database,
+                    "test-model",
+                    "http://localhost:11434",
+                )
+            )
+            self.assertEqual(provider.embed_documents.call_count, 3)
+
+    @patch("src.challenge._embedding_provider")
+    def test_pii_is_redacted_before_embedding_output_and_storage(
+        self,
+        embedding_provider,
+    ):
+        provider = SimpleNamespace(
+            embed_documents=Mock(
+                side_effect=lambda texts: [[1.0, 0.0] for _ in texts]
+            ),
+            embed_query=Mock(return_value=[1.0, 0.0]),
+        )
+        embedding_provider.return_value = provider
+        referrals = load_referrals(REFERRALS)
+        pii_by_id = {
+            referral.derivacion_id: {
+                match.group(0)
+                for pattern in PATTERNS.values()
+                for match in re.finditer(pattern, referral.text)
+            }
+            for referral in referrals
+        }
+        nlp = _load_nlp()
+        for referral in referrals:
+            if referral.derivacion_id not in {
+                "DER-014",
+                "DER-015",
+                "DER-018",
+                "DER-036",
+                "DER-042",
+                "DER-096",
+                "DER-100",
+                "DER-103",
+                "DER-114",
+                "DER-119",
+            }:
+                continue
+            pii_by_id[referral.derivacion_id].update(
+                entity.text
+                for entity in nlp(referral.text).ents
+                if entity.label_ == "PER"
+            )
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "salida.csv"
+            database = Path(directory) / "derivaciones.sqlite"
+            run_batch(
+                REFERRALS,
+                LABELS,
+                database,
+                output,
+                "test-model",
+                "http://localhost:11434",
+            )
+
+            embedded_documents = provider.embed_documents.call_args.args[0]
+            embedded_queries = [
+                call.args[0] for call in provider.embed_query.call_args_list
+            ]
+            label_ids = sorted(load_labels(LABELS))
+            embedded_by_id = dict(zip(label_ids, embedded_documents, strict=True))
+            query_by_id = dict(
+                zip(
+                    (referral.derivacion_id for referral in referrals),
+                    embedded_queries,
+                    strict=True,
+                )
+            )
+            with output.open("r", encoding="utf-8", newline="") as handle:
+                output_by_id = {
+                    row["derivacion_id"]: row for row in csv.DictReader(handle)
+                }
+            for referral_id, values in pii_by_id.items():
+                for value in values:
+                    self.assertNotIn(value, query_by_id[referral_id])
+                    self.assertNotIn(value, output_by_id[referral_id]["explicacion"])
+                    if referral_id in embedded_by_id:
+                        self.assertNotIn(value, embedded_by_id[referral_id])
+            contact_values = {
+                value
+                for values in pii_by_id.values()
+                for value in values
+                if any(
+                    value == match.group(0)
+                    for referral in referrals
+                    for pattern in PATTERNS.values()
+                    for match in re.finditer(pattern, referral.text)
+                )
+            }
+            persisted = output.read_text(encoding="utf-8")
+            persisted += database.read_bytes().decode(
+                "latin-1",
+                errors="ignore",
+            )
+            for value in contact_values:
+                self.assertNotIn(value, persisted)
+
+    @patch("src.challenge._embedding_provider")
+    def test_query_marks_fallback_in_its_response(self, embedding_provider):
+        embedding_provider.return_value = None
+        with tempfile.TemporaryDirectory() as directory:
+            output = io.StringIO()
+            with redirect_stdout(output):
+                run_query(
+                    "Control anual sin síntomas.",
+                    "DER-QUERY",
+                    REFERRALS,
+                    LABELS,
+                    Path(directory) / "derivaciones.sqlite",
+                    "embeddinggemma-2:latest",
+                    "http://localhost:11434",
+                )
+            result = json.loads(output.getvalue())
+
+        self.assertTrue(result["mecanismo_respaldo"])
+        self.assertIn("Respaldo local.", result["explicacion"])
+        self.assertIn("requiere_revision", result)
+        self.assertIn("requiere_revision_especialidad", result)
+        self.assertIn("requiere_revision_urgencia", result)
+        self.assertIn("requiere_revision_adicional", result)
+        self.assertFalse(result["requiere_revision"])
+        self.assertFalse(result["requiere_revision_especialidad"])
+        self.assertFalse(result["requiere_revision_urgencia"])
+
+    @patch("src.challenge.anonymize", side_effect=AnonymizationError("failed"))
+    @patch("src.challenge._embedding_provider", return_value=None)
+    def test_anonymization_failure_is_recorded_as_other_review(
+        self,
+        _embedding_provider,
+        _anonymize,
+    ):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "derivaciones.sqlite"
+            output = io.StringIO()
+            with redirect_stdout(output):
+                run_query(
+                    "Texto con datos no anonimizable.",
+                    "DER-QUERY",
+                    REFERRALS,
+                    LABELS,
+                    database,
+                    "embeddinggemma-2:latest",
+                    "http://localhost:11434",
+                )
+            result = json.loads(output.getvalue())
+            with closing(sqlite3.connect(database)) as connection:
+                flags = connection.execute(
+                    """
+                    SELECT requires_review, specialty_requires_review,
+                           urgency_requires_review, other_requires_review
+                    FROM diagnostics WHERE referral_id = 'DER-QUERY'
+                    """
+                ).fetchone()
+
+        self.assertTrue(result["requiere_revision"])
+        self.assertEqual(flags, (1, 0, 0, 1))
+
+    @patch("src.challenge._embedding_provider")
+    def test_evaluation_reports_confusion_and_automatic_coverage(
+        self,
+        embedding_provider,
+    ):
+        embedding_provider.return_value = None
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory:
+            with redirect_stdout(output):
+                run_evaluation(
+                    REFERRALS,
+                    LABELS,
+                    Path(directory) / "derivaciones.sqlite",
+                    "embeddinggemma-2:latest",
+                    "http://localhost:11434",
+                )
+        result = json.loads(output.getvalue())
+
+        self.assertEqual(result["evaluated"], 40)
+        self.assertEqual(result["component_mode"], "keyword_fallback")
+        self.assertIn("component_confusion", result)
+        self.assertIn("specialty", result["component_confusion"])
+        self.assertIn("urgency", result["component_confusion"])
+        self.assertEqual(
+            sum(sum(row.values()) for row in result["component_confusion"]["specialty"].values()),
+            40,
+        )
+        self.assertEqual(
+            result["component_review_count"],
+            result["baseline_review_count"],
+        )
+        self.assertEqual(
+            result["component_coverage"],
+            result["baseline_coverage"],
+        )
 
 
 if __name__ == "__main__":

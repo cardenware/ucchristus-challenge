@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from math import sqrt
 
+from src.core.urgency import ALLOWED_SPECIALTIES
+
 
 @dataclass(frozen=True, slots=True)
 class Neighbor:
@@ -57,10 +59,17 @@ def classify_neighbors(
     votes: dict[str, int] = {}
     for neighbor in ranked:
         votes[neighbor.specialty] = votes.get(neighbor.specialty, 0) + 1
+    plurality = max(
+        votes,
+        key=lambda specialty: (votes[specialty], specialty in ALLOWED_SPECIALTIES),
+        default="Otra",
+    )
+    if plurality not in ALLOWED_SPECIALTIES:
+        plurality = "Otra"
 
     if top_similarity < threshold:
         return KNNResult(
-            "Revisión humana",
+            plurality,
             top_similarity,
             neighbor_ids,
             votes,
@@ -75,7 +84,7 @@ def classify_neighbors(
     majority_count = max(votes.values(), default=0)
     if majority_count < 3:
         return KNNResult(
-            "Revisión humana",
+            plurality,
             top_similarity,
             neighbor_ids,
             votes,
@@ -86,7 +95,7 @@ def classify_neighbors(
     winners = [specialty for specialty, count in votes.items() if count == majority_count]
     if len(winners) != 1:
         return KNNResult(
-            "Revisión humana",
+            plurality,
             top_similarity,
             neighbor_ids,
             votes,

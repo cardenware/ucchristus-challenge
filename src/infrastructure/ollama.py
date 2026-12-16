@@ -3,6 +3,9 @@
 from importlib import import_module
 from typing import Protocol
 
+from httpx import HTTPError
+from ollama import ResponseError
+
 from src.core.urgency import FallbackDecision, evaluate_fallback
 
 
@@ -14,6 +17,29 @@ class EmbeddingProvider(Protocol):
 
     def embed_query(self, text: str) -> list[float]:
         """Embed one text query."""
+
+
+class _SafeOllamaEmbeddings:
+    """Translate LangChain request failures to a stable service error."""
+
+    def __init__(self, embeddings: EmbeddingProvider) -> None:
+        self._embeddings = embeddings
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        try:
+            return self._embeddings.embed_documents(texts)
+        except (HTTPError, ResponseError, TimeoutError, ConnectionError) as exc:
+            raise OllamaUnavailableError(
+                "Local Ollama did not return embeddings."
+            ) from exc
+
+    def embed_query(self, text: str) -> list[float]:
+        try:
+            return self._embeddings.embed_query(text)
+        except (HTTPError, ResponseError, TimeoutError, ConnectionError) as exc:
+            raise OllamaUnavailableError(
+                "Local Ollama did not return an embedding."
+            ) from exc
 
 
 class OllamaUnavailableError(RuntimeError):
@@ -48,8 +74,10 @@ def create_embeddings(
         ) from exc
 
     try:
-        return embeddings_class(model=model, base_url=base_url)
-    except Exception as exc:
+        return _SafeOllamaEmbeddings(
+            embeddings_class(model=model, base_url=base_url)
+        )
+    except (TypeError, ValueError) as exc:
         raise OllamaUnavailableError(
             "Local Ollama embeddings could not be initialized."
         ) from exc

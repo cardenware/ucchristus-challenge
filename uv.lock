@@ -478,8 +478,10 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "es-core-news-lg" },
+    { name = "httpx" },
     { name = "langchain-ollama" },
     { name = "matplotlib" },
+    { name = "ollama" },
     { name = "pandas" },
     { name = "spacy" },
     { name = "sqlite-vec" },
@@ -488,8 +490,10 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "es-core-news-lg", url = "https://github.com/explosion/spacy-models/releases/download/es_core_news_lg-3.8.0/es_core_news_lg-3.8.0-py3-none-any.whl" },
+    { name = "httpx", specifier = ">=0.28.1" },
     { name = "langchain-ollama", specifier = ">=1.2.0" },
     { name = "matplotlib", specifier = ">=3.11.2" },
+    { name = "ollama", specifier = ">=0.6.5" },
     { name = "pandas", specifier = ">=3.1.2" },
     { name = "spacy", specifier = ">=3.8.21" },
     { name = "sqlite-vec", specifier = ">=0.1.9" },

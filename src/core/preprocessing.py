@@ -8,6 +8,11 @@ PATTERNS: dict[str, str] = {
     "RUT": r"\b\d{1,2}\.?\d{3}\.?\d{3}-[\dkK]\b",
     "EMAIL": r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",
     "PHONE": r"(?<!\w)(?:\+?56\s?)?9\s?\d{4}\s?\d{4}(?!\w)",
+    "PERSONA": (
+        r"(?<=Paciente\s)"
+        r"[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+"
+        r"(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+){1,2}"
+    ),
 }
 
 ENTITY_LABELS: dict[str, str] = {

@@ -101,7 +101,13 @@ CANONICAL_URGENCY_RULES: tuple[UrgencyRule, ...] = (
     ),
     UrgencyRule(
         "U-03",
-        ("vómitos con sangre", "hematemesis", "sangrado digestivo"),
+        (
+            "vómitos con sangre",
+            "hematemesis",
+            "sangrado digestivo",
+            "deposiciones negras",
+            "melena",
+        ),
         1,
         "Urgente",
         True,
@@ -203,7 +209,16 @@ class FallbackDecision:
     specialty: str
     urgency: str
     matched_rule_ids: tuple[str, ...]
-    requires_review: bool
+    specialty_requires_review: bool
+    urgency_requires_review: bool
+
+    @property
+    def requires_review(self) -> bool:
+        """Return whether either fallback dimension needs human review."""
+        return (
+            self.specialty_requires_review
+            or self.urgency_requires_review
+        )
 
 
 def _word_spans(text: str) -> list[tuple[str, int, int]]:
@@ -396,27 +411,14 @@ def evaluate_fallback(text: str) -> FallbackDecision:
     guide = evaluate_urgency(text)
     urgency = guide.urgency
     specialty = fallback_specialty(text)
-    if specialty == "Revisión humana" and urgency == "Regular":
+    ambiguous_specialty = specialty == "Revisión humana"
+    if ambiguous_specialty:
         specialty = "Otra"
-
-    if urgency == "Urgente":
-        if specialty not in ALLOWED_SPECIALTIES:
-            requires_review = True
-        else:
-            requires_review = True
-    elif urgency == "Preferente":
-        requires_review = False
-    elif urgency == "Regular":
-        requires_review = False
-    else:
-        requires_review = True
-
-    if specialty == "Revisión humana":
-        requires_review = True
 
     return FallbackDecision(
         specialty=specialty,
         urgency=urgency,
         matched_rule_ids=guide.matched_rule_ids,
-        requires_review=requires_review,
+        specialty_requires_review=ambiguous_specialty,
+        urgency_requires_review=guide.requires_review,
     )

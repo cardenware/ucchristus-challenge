@@ -5,6 +5,7 @@ import csv
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
 from typing import Iterable
 
@@ -14,14 +15,21 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.anonymizer import AnonymizationError, anonymize
 from src.core.classifier import classify_neighbors
-from src.core.urgency import combine_guide_and_semantic, evaluate_fallback, evaluate_urgency
+from src.core.urgency import (
+    ALLOWED_SPECIALTIES,
+    FallbackDecision,
+    SPECIALTY_KEYWORDS,
+    combine_guide_and_semantic,
+    evaluate_fallback,
+    evaluate_urgency,
+)
 from src.infrastructure.loaders import load_labels, load_referrals
 from src.infrastructure.ollama import (
     OllamaUnavailableError,
     create_embeddings,
     ollama_fallback,
 )
-from src.infrastructure.sqlite_vec import ReferralVectorIndex
+from src.infrastructure.sqlite_vec import ReferralVectorIndex, VectorIndexError
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,7 +44,7 @@ def _source_hash(referral_path: Path, label_path: Path) -> str:
     digest = hashlib.sha256()
     for path in (referral_path, label_path):
         digest.update(path.read_bytes())
-    digest.update(b"es_core_news_lg|regex-v1|urgency-v1")
+    digest.update(b"es_core_news_lg|regex-v2|urgency-v2")
     return digest.hexdigest()
 
 
@@ -71,13 +79,26 @@ def initialize_index(
     :returns: True if an embedding index was initialized, otherwise False.
     """
     labels = load_labels(label_path)
-    label_text = _build_redacted_label_text(referral_path, labels)
+    source_hash = _source_hash(referral_path, label_path)
+    redaction_config = "es_core_news_lg|regex-v2"
+    urgency_rule_version = "urgency-v2"
     provider = _embedding_provider(model, base_url)
     if provider is None:
         raise OllamaUnavailableError(
             "Ollama is unavailable; the fallback does not require an index."
         )
 
+    with ReferralVectorIndex(database_path) as index:
+        if index.metadata_matches(
+            model_name=model,
+            source_hash=source_hash,
+            redaction_config=redaction_config,
+            urgency_rule_version=urgency_rule_version,
+            expected_rows=len(labels),
+        ):
+            return False
+
+    label_text = _build_redacted_label_text(referral_path, labels)
     vectors = provider.embed_documents(
         [label_text[referral_id] for referral_id in sorted(labels)]
     )
@@ -94,22 +115,80 @@ def initialize_index(
             labels=labels,
             vectors=vector_by_id,
             model_name=model,
-            source_hash=_source_hash(referral_path, label_path),
-            redaction_config="es_core_news_lg|regex-v1",
-            urgency_rule_version="urgency-v1",
+            source_hash=source_hash,
+            redaction_config=redaction_config,
+            urgency_rule_version=urgency_rule_version,
         )
     return True
 
 
-def _explanation(redacted_text: str, specialty: str, urgency: str) -> str:
-    """Create a short explanation with redacted source text."""
-    words = redacted_text.split()
-    cited = " ".join(words[:8]).strip(" ,.;:")
+def _explanation(
+    redacted_text: str,
+    specialty: str,
+    urgency: str,
+    fallback: bool = False,
+) -> str:
+    """Create a short explanation quoting a relevant redacted detail."""
+    clauses = [
+        clause.strip()
+        for clause in re.split(r"[.;\n]+", redacted_text)
+        if clause.strip()
+    ]
+    boilerplate = (
+        "derivación desde atención primaria",
+        "se conversó con la persona y acepta",
+        "se entregaron indicaciones generales",
+        "se explicó el motivo de la derivación",
+        "se adjuntan los exámenes de laboratorio",
+        "toma sus medicamentos habituales",
+        "asiste a sus controles",
+        "cuenta con red de apoyo familiar",
+        "puede asistir a una cita",
+        "vive con su familia",
+        "trabaja en jornada completa",
+        "se registran peso y talla",
+        "derivación emitida por el equipo",
+        "la persona prefiere ser contactada",
+        "paciente en control en el centro",
+    )
+    specialty_terms = SPECIALTY_KEYWORDS.get(specialty, ())
+    evidence = next(
+        (
+            clause
+            for clause in clauses
+            if any(term in clause.casefold() for term in specialty_terms)
+        ),
+        None,
+    )
+    if evidence is None:
+        evidence = next(
+            (
+                clause
+                for clause in clauses
+                if not any(
+                    phrase in clause.casefold()
+                    for phrase in boilerplate
+                )
+            ),
+            "texto sin datos relevantes",
+        )
+    cited = " ".join(evidence.split()[:12]).strip(" ,.;:")
     if not cited:
         cited = "texto sin datos relevantes"
+    fallback_note = "Respaldo local. " if fallback else ""
     return (
-        f"Texto: {cited}. Propuesta {specialty}, prioridad {urgency}."
+        f"{fallback_note}Texto: {cited}. "
+        f"Propuesta {specialty}, prioridad {urgency}."
     )[:300]
+
+
+def _fallback_review_reason(fallback: FallbackDecision) -> str | None:
+    reasons = []
+    if fallback.specialty_requires_review:
+        reasons.append("specialty:fallback_ambiguous")
+    if fallback.urgency_requires_review:
+        reasons.append("urgency:guide_requires_review")
+    return ";".join(reasons) or None
 
 
 def process_referral(
@@ -125,13 +204,20 @@ def process_referral(
     except AnonymizationError:
         return {
             "derivacion_id": referral_id,
-            "especialidad": "Revisión humana",
+            "especialidad": "Otra",
             "urgencia": "Revisión humana",
             "explicacion": "Texto no pudo ser anonimizado con seguridad.",
             "confianza": 0.0,
-            "_knn_specialty": "Revisión humana",
+            "_knn_specialty": "Otra",
             "_fallback": False,
             "_review_reason": "redaction_failure",
+            "_requires_review": True,
+            "_specialty_requires_review": False,
+            "_urgency_requires_review": False,
+            "_other_requires_review": True,
+            "_guide_rule_ids": (),
+            "_negated_signals": (),
+            "_neighbor_ids": (),
         }
 
     guide = evaluate_urgency(redacted)
@@ -149,19 +235,17 @@ def process_referral(
             top_similarity = knn_result.top_similarity
             neighbor_ids = knn_result.neighbor_ids
             specialty_votes = knn_result.specialty_votes
-            review_reason = knn_result.review_reason
         else:
             fallback = ollama_fallback(redacted)
-            knn_specialty = "Revisión humana"
             final_specialty = (
                 fallback.specialty
-                if fallback.specialty in {"Cardiología", "Traumatología",
-                                          "Dermatología", "Gastroenterología",
-                                          "Salud mental", "Otra"}
-                else "Revisión humana"
+                if fallback.specialty in ALLOWED_SPECIALTIES
+                else "Otra"
             )
             final_urgency = fallback.urgency
-            review_reason = "ollama_fallback" if fallback.requires_review else None
+            review_reason = _fallback_review_reason(fallback)
+            if fallback.requires_review and final_urgency != "Urgente":
+                final_urgency = "Revisión humana"
             return {
                 "derivacion_id": referral_id,
                 "especialidad": final_specialty,
@@ -170,69 +254,84 @@ def process_referral(
                     redacted,
                     final_specialty,
                     final_urgency,
+                    fallback=True,
                 ),
                 "confianza": 0.0,
-                "_knn_specialty": "Revisión humana",
+                "_knn_specialty": final_specialty,
                 "_fallback": True,
                 "_review_reason": review_reason,
+                "_requires_review": fallback.requires_review,
+                "_specialty_requires_review": (
+                    fallback.specialty_requires_review
+                ),
+                "_urgency_requires_review": (
+                    fallback.urgency_requires_review
+                ),
+                "_other_requires_review": False,
                 "_guide_rule_ids": guide.matched_rule_ids,
+                "_negated_signals": guide.negated_signals,
                 "_neighbor_ids": (),
             }
-    except Exception:
+    except (
+        OllamaUnavailableError,
+        VectorIndexError,
+        TimeoutError,
+        ConnectionError,
+        ValueError,
+    ):
         fallback = ollama_fallback(redacted)
+        final_specialty = (
+            fallback.specialty
+            if fallback.specialty in ALLOWED_SPECIALTIES
+            else "Otra"
+        )
+        final_urgency = fallback.urgency
+        if fallback.requires_review and final_urgency != "Urgente":
+            final_urgency = "Revisión humana"
         return {
             "derivacion_id": referral_id,
-            "especialidad": (
-                fallback.specialty
-                if fallback.specialty in {
-                    "Cardiología",
-                    "Traumatología",
-                    "Dermatología",
-                    "Gastroenterología",
-                    "Salud mental",
-                    "Otra",
-                }
-                else "Revisión humana"
-            ),
-            "urgencia": fallback.urgency,
+            "especialidad": final_specialty,
+            "urgencia": final_urgency,
             "explicacion": _explanation(
                 redacted,
-                fallback.specialty,
-                fallback.urgency,
+                final_specialty,
+                final_urgency,
+                fallback=True,
             ),
             "confianza": 0.0,
-            "_knn_specialty": "Revisión humana",
+            "_knn_specialty": final_specialty,
             "_fallback": True,
-            "_review_reason": "ollama_fallback",
+            "_review_reason": _fallback_review_reason(fallback),
+            "_requires_review": fallback.requires_review,
+            "_specialty_requires_review": (
+                fallback.specialty_requires_review
+            ),
+            "_urgency_requires_review": fallback.urgency_requires_review,
+            "_other_requires_review": False,
             "_guide_rule_ids": guide.matched_rule_ids,
+            "_negated_signals": guide.negated_signals,
             "_neighbor_ids": (),
         }
 
-    semantic_priority = None
-    if neighbors:
-        priority_votes: dict[str, int] = {}
-        for neighbor in neighbors:
-            priority_votes[neighbor.urgency] = priority_votes.get(neighbor.urgency, 0) + 1
-        semantic_priority = max(priority_votes, key=priority_votes.get)
-
     final_urgency, urgency_review = combine_guide_and_semantic(
         guide,
-        semantic_priority,
+        None,
     )
 
     final_specialty = knn_specialty
-    review_reason = review_reason or (
-        "urgent_or_guide_review" if urgency_review else None
-    )
-    if urgency_review:
-        final_specialty = final_specialty
-        final_urgency = (
-            "Urgente"
-            if final_urgency == "Urgente"
-            else "Revisión humana"
-            if guide.urgency != "Preferente"
-            else "Preferente"
+    specialty_review = knn_result.requires_review
+    urgency_review = urgency_review or guide.requires_review
+    requires_review = specialty_review or urgency_review
+    review_reasons = []
+    if specialty_review:
+        review_reasons.append(
+            f"specialty:{knn_result.review_reason or 'uncertain'}"
         )
+    if urgency_review:
+        review_reasons.append("urgency:guide_requires_review")
+    review_reason = ";".join(review_reasons) or None
+    if requires_review and final_urgency not in {"Urgente", "Revisión humana"}:
+        final_urgency = "Revisión humana"
 
     return {
         "derivacion_id": referral_id,
@@ -243,7 +342,12 @@ def process_referral(
         "_knn_specialty": knn_specialty,
         "_fallback": False,
         "_review_reason": review_reason,
+        "_requires_review": requires_review,
+        "_specialty_requires_review": specialty_review,
+        "_urgency_requires_review": urgency_review,
+        "_other_requires_review": False,
         "_guide_rule_ids": guide.matched_rule_ids,
+        "_negated_signals": guide.negated_signals,
         "_neighbor_ids": neighbor_ids,
         "_specialty_votes": specialty_votes,
     }
@@ -278,6 +382,41 @@ def write_output(results: Iterable[dict[str, object]], output_path: Path) -> Non
     temporary_path.replace(output_path)
 
 
+def _diagnostic_values(result: dict[str, object]) -> dict[str, object]:
+    """Convert an internal result to the privacy-safe SQLite schema."""
+    return {
+        "referral_id": result["derivacion_id"],
+        "knn_specialty": result["_knn_specialty"],
+        "top_similarity": result["confianza"],
+        "neighbor_ids": json.dumps(
+            list(result.get("_neighbor_ids", ())),
+            ensure_ascii=False,
+        ),
+        "specialty_votes": json.dumps(
+            result.get("_specialty_votes", {}),
+            ensure_ascii=False,
+        ),
+        "urgency_rule_ids": json.dumps(
+            list(result.get("_guide_rule_ids", ())),
+            ensure_ascii=False,
+        ),
+        "negated_signals": json.dumps(
+            list(result.get("_negated_signals", ())),
+            ensure_ascii=False,
+        ),
+        "fallback": result["_fallback"],
+        "requires_review": result["_requires_review"],
+        "specialty_requires_review": result[
+            "_specialty_requires_review"
+        ],
+        "urgency_requires_review": result["_urgency_requires_review"],
+        "other_requires_review": result["_other_requires_review"],
+        "review_reason": result["_review_reason"],
+        "final_specialty": result["especialidad"],
+        "final_urgency": result["urgencia"],
+    }
+
+
 def run_batch(
     referral_path: Path,
     label_path: Path,
@@ -290,21 +429,22 @@ def run_batch(
     referrals = load_referrals(referral_path)
     labels = load_labels(label_path)
     provider = _embedding_provider(model, base_url)
-    index = ReferralVectorIndex(database_path) if provider is not None else None
-
-    if index is not None:
+    if provider is not None:
         try:
-            if not index.has_active_index():
-                initialize_index(
-                    referral_path,
-                    label_path,
-                    database_path,
-                    model,
-                    base_url,
-                )
-        except Exception:
-            index.close()
-            index = None
+            initialize_index(
+                referral_path,
+                label_path,
+                database_path,
+                model,
+                base_url,
+            )
+        except (OllamaUnavailableError, VectorIndexError, ValueError):
+            provider = None
+
+    try:
+        index: ReferralVectorIndex | None = ReferralVectorIndex(database_path)
+    except VectorIndexError:
+        index = None
 
     results = []
     active_index = index
@@ -318,44 +458,11 @@ def run_batch(
         )
         results.append(result)
         if active_index is not None:
-            active_index.write_diagnostic(
-                {
-                    "referral_id": result["derivacion_id"],
-                    "knn_specialty": result["_knn_specialty"],
-                    "top_similarity": result["confianza"],
-                    "neighbor_ids": json.dumps(
-                        list(result.get("_neighbor_ids", ())),
-                        ensure_ascii=False,
-                    ),
-                    "specialty_votes": json.dumps(
-                        result.get("_specialty_votes", {}),
-                        ensure_ascii=False,
-                    ),
-                    "urgency_rule_ids": json.dumps(
-                        list(result.get("_guide_rule_ids", ())),
-                        ensure_ascii=False,
-                    ),
-                    "negated_signals": json.dumps([]),
-                    "fallback": result["_fallback"],
-                    "review_reason": result["_review_reason"],
-                    "final_specialty": result["especialidad"],
-                    "final_urgency": result["urgencia"],
-                }
-            )
+            active_index.write_diagnostic(_diagnostic_values(result))
     if active_index is not None:
         active_index.close()
     write_output(results, output_path)
     return 0
-
-
-class _NullContext:
-    """Minimal context manager for fallback-only batches."""
-
-    def __enter__(self):
-        return None
-
-    def __exit__(self, *_: object) -> None:
-        return None
 
 
 def run_query(
@@ -370,8 +477,7 @@ def run_query(
     """Process one terminal referral and print a JSON result."""
     labels = load_labels(label_path)
     provider = _embedding_provider(model, base_url)
-    index = ReferralVectorIndex(database_path) if provider is not None else None
-    if index is not None and not index.has_active_index():
+    if provider is not None:
         try:
             initialize_index(
                 referral_path,
@@ -380,9 +486,12 @@ def run_query(
                 model,
                 base_url,
             )
-        except Exception:
-            index.close()
-            index = None
+        except (OllamaUnavailableError, VectorIndexError, ValueError):
+            provider = None
+    try:
+        index: ReferralVectorIndex | None = ReferralVectorIndex(database_path)
+    except VectorIndexError:
+        index = None
     result = process_referral(
         referral_id,
         text,
@@ -398,11 +507,27 @@ def run_query(
                 "urgencia": result["urgencia"],
                 "explicacion": result["explicacion"],
                 "confianza": result["confianza"],
+                "mecanismo_respaldo": result["_fallback"],
+                "requiere_revision": result["_requires_review"],
+                "requiere_revision_especialidad": result[
+                    "_specialty_requires_review"
+                ],
+                "requiere_revision_urgencia": result[
+                    "_urgency_requires_review"
+                ],
+                "requiere_revision_adicional": result[
+                    "_other_requires_review"
+                ],
+                "reglas_urgencia": list(result["_guide_rule_ids"]),
+                "motivo_revision": result["_review_reason"],
             },
             ensure_ascii=False,
         )
     )
     if index is not None:
+        index.write_diagnostic(
+            _diagnostic_values(result)
+        )
         index.close()
     return 0
 
@@ -418,110 +543,335 @@ def run_evaluation(
     referrals = load_referrals(referral_path)
     labels = load_labels(label_path)
     provider = _embedding_provider(model, base_url)
-    if provider is None:
-        print(
-            json.dumps(
-                {
-                    "fallback_only": True,
-                    "evaluated": len(labels),
-                },
-                ensure_ascii=False,
+    if provider is not None:
+        try:
+            initialize_index(
+                referral_path,
+                label_path,
+                database_path,
+                model,
+                base_url,
             )
-        )
-        return 0
-
-    try:
-        initialize_index(
-            referral_path,
-            label_path,
-            database_path,
-            model,
-            base_url,
-        )
-    except Exception as exc:
-        print(
-            json.dumps(
-                {"error": str(exc)},
-                ensure_ascii=False,
-            )
-        )
-        return 1
+        except (
+            OllamaUnavailableError,
+            VectorIndexError,
+            TimeoutError,
+            ConnectionError,
+            ValueError,
+        ):
+            provider = None
 
     text_by_id = {
         referral.derivacion_id: referral.text
         for referral in referrals
     }
-    correct_specialties = 0
-    urgent_as_regular = 0
-    review_count = 0
-    errors: list[dict[str, object]] = []
+    cases: list[dict[str, object]] = []
 
-    with ReferralVectorIndex(database_path) as index:
+    def evaluate_case(index: ReferralVectorIndex | None = None) -> None:
         for referral_id, label in sorted(labels.items()):
             redacted = anonymize(text_by_id[referral_id])
-            query_vector = provider.embed_query(redacted)
-            neighbors = index.search(
-                query_vector,
-                exclude_referral_id=referral_id,
-            )
-            knn_result = classify_neighbors(neighbors)
             guide = evaluate_urgency(redacted)
-            semantic_priority = None
-            if neighbors:
-                priority_votes: dict[str, int] = {}
-                for neighbor in neighbors:
-                    priority_votes[neighbor.urgency] = (
-                        priority_votes.get(neighbor.urgency, 0) + 1
+            baseline = evaluate_fallback(redacted)
+            baseline_urgency = baseline.urgency
+            if baseline.requires_review and baseline_urgency != "Urgente":
+                baseline_urgency = "Revisión humana"
+            baseline_requires_review = baseline.requires_review
+
+            if provider is not None and index is not None:
+                knn_result = classify_neighbors(
+                    index.search(
+                        provider.embed_query(redacted),
+                        exclude_referral_id=referral_id,
                     )
-                semantic_priority = max(priority_votes, key=priority_votes.get)
-            final_urgency, requires_review = combine_guide_and_semantic(
-                guide,
-                semantic_priority,
+                )
+                component_specialty = knn_result.specialty
+                component_urgency, guide_requires_review = (
+                    combine_guide_and_semantic(guide, None)
+                )
+                component_specialty_requires_review = (
+                    knn_result.requires_review
+                )
+                component_urgency_requires_review = (
+                    guide.requires_review or guide_requires_review
+                )
+                component_requires_review = (
+                    component_specialty_requires_review
+                    or component_urgency_requires_review
+                )
+                if (
+                    component_requires_review
+                    and component_urgency not in {"Urgente", "Revisión humana"}
+                ):
+                    component_urgency = "Revisión humana"
+            else:
+                knn_result = None
+                component_specialty = baseline.specialty
+                component_urgency = baseline_urgency
+                component_specialty_requires_review = (
+                    baseline.specialty_requires_review
+                )
+                component_urgency_requires_review = (
+                    baseline.urgency_requires_review
+                )
+                component_requires_review = baseline_requires_review
+
+            component_wrong = (
+                component_specialty != label.specialty
+                or component_urgency != label.urgency
+            )
+            reason_parts = []
+            if component_wrong:
+                if component_specialty != label.specialty:
+                    reason_parts.append(
+                        (
+                            knn_result.review_reason
+                            if knn_result is not None
+                            else None
+                        )
+                        or "specialty_vote_disagreement"
+                    )
+                if component_urgency != label.urgency:
+                    reason_parts.append(
+                        "urgency guide "
+                        + (
+                            ",".join(guide.matched_rule_ids)
+                            or "no matching rule"
+                        )
+                    )
+            cases.append(
+                {
+                    "referral_id": referral_id,
+                    "expected_specialty": label.specialty,
+                    "component_specialty": component_specialty,
+                    "baseline_specialty": baseline.specialty,
+                    "expected_urgency": label.urgency,
+                    "component_urgency": component_urgency,
+                    "baseline_urgency": baseline_urgency,
+                    "component_requires_review": component_requires_review,
+                    "component_specialty_requires_review": (
+                        component_specialty_requires_review
+                    ),
+                    "component_urgency_requires_review": (
+                        component_urgency_requires_review
+                    ),
+                    "baseline_requires_review": baseline_requires_review,
+                    "baseline_specialty_requires_review": (
+                        baseline.specialty_requires_review
+                    ),
+                    "baseline_urgency_requires_review": (
+                        baseline.urgency_requires_review
+                    ),
+                    "top_similarity": (
+                        knn_result.top_similarity
+                        if knn_result is not None
+                        else None
+                    ),
+                    "reason": "; ".join(reason_parts),
+                }
             )
 
-            if knn_result.requires_review:
-                review_count += 1
-            if requires_review:
-                review_count += 1
-            if knn_result.specialty == label.specialty:
-                correct_specialties += 1
-            if label.urgency == "Urgente" and final_urgency == "Regular":
-                urgent_as_regular += 1
-            if (
-                knn_result.specialty != label.specialty
-                or final_urgency != label.urgency
-                or urgent_as_regular
-            ) and len(errors) < 3:
-                errors.append(
-                    {
-                        "derivacion_id": referral_id,
-                        "expected_specialty": label.specialty,
-                        "suggested_specialty": knn_result.specialty,
-                        "expected_urgency": label.urgency,
-                        "suggested_urgency": final_urgency,
-                        "top_similarity": knn_result.top_similarity,
-                        "reason": knn_result.review_reason or "guide_or_neighbor",
-                    }
-                )
+    if provider is not None:
+        try:
+            with ReferralVectorIndex(database_path) as index:
+                evaluate_case(index)
+        except (
+            OllamaUnavailableError,
+            VectorIndexError,
+            TimeoutError,
+            ConnectionError,
+            ValueError,
+        ):
+            provider = None
+            cases.clear()
+            evaluate_case()
+    else:
+        evaluate_case()
+
+    def confusion_matrix(
+        actual_key: str,
+        predicted_key: str,
+        predicted_labels: tuple[str, ...],
+    ) -> dict[str, dict[str, int]]:
+        matrix = {
+            label: {prediction: 0 for prediction in predicted_labels}
+            for label in sorted({str(case[actual_key]) for case in cases})
+        }
+        for case in cases:
+            actual = str(case[actual_key])
+            predicted = str(case[predicted_key])
+            matrix[actual][predicted] += 1
+        return matrix
+
+    def exact_accuracy(
+        selected: list[dict[str, object]],
+        actual_key: str,
+        predicted_key: str,
+    ) -> float | None:
+        if not selected:
+            return None
+        return sum(
+            case[actual_key] == case[predicted_key]
+            for case in selected
+        ) / len(selected)
+
+    component_automatic = [
+        case for case in cases
+        if not case["component_requires_review"]
+    ]
+    baseline_automatic = [
+        case for case in cases
+        if not case["baseline_requires_review"]
+    ]
+    component_urgent_as_regular = sum(
+        case["expected_urgency"] == "Urgente"
+        and case["component_urgency"] == "Regular"
+        for case in cases
+    )
+    baseline_urgent_as_regular = sum(
+        case["expected_urgency"] == "Urgente"
+        and case["baseline_urgency"] == "Regular"
+        for case in cases
+    )
+    specialties = ALLOWED_SPECIALTIES
+    urgencies = ("Urgente", "Preferente", "Regular", "Revisión humana")
 
     print(
         json.dumps(
             {
                 "evaluated": len(labels),
-                "specialty_accuracy": (
-                    correct_specialties / len(labels)
-                    if labels
-                    else 0.0
+                "component_mode": (
+                    "knn_leave_one_out"
+                    if provider is not None
+                    else "keyword_fallback"
                 ),
-                "urgent_as_regular": urgent_as_regular,
-                "review_count": review_count,
-                "reviewed": review_count,
-                "errors": errors,
+                "component_specialty_accuracy": (
+                    exact_accuracy(
+                        cases,
+                        "expected_specialty",
+                        "component_specialty",
+                    )
+                ),
+                "baseline_specialty_accuracy": (
+                    exact_accuracy(
+                        cases,
+                        "expected_specialty",
+                        "baseline_specialty",
+                    )
+                ),
+                "component_urgency_accuracy": (
+                    exact_accuracy(
+                        cases,
+                        "expected_urgency",
+                        "component_urgency",
+                    )
+                ),
+                "baseline_urgency_accuracy": (
+                    exact_accuracy(
+                        cases,
+                        "expected_urgency",
+                        "baseline_urgency",
+                    )
+                ),
+                "component_urgent_as_regular": component_urgent_as_regular,
+                "baseline_urgent_as_regular": baseline_urgent_as_regular,
+                "component_review_count": sum(
+                    bool(case["component_requires_review"]) for case in cases
+                ),
+                "baseline_review_count": sum(
+                    bool(case["baseline_requires_review"]) for case in cases
+                ),
+                "component_specialty_review_count": sum(
+                    bool(case["component_specialty_requires_review"])
+                    for case in cases
+                ),
+                "component_urgency_review_count": sum(
+                    bool(case["component_urgency_requires_review"])
+                    for case in cases
+                ),
+                "baseline_specialty_review_count": sum(
+                    bool(case["baseline_specialty_requires_review"])
+                    for case in cases
+                ),
+                "baseline_urgency_review_count": sum(
+                    bool(case["baseline_urgency_requires_review"])
+                    for case in cases
+                ),
+                "component_automatic_count": len(component_automatic),
+                "component_coverage": (
+                    len(component_automatic) / len(cases) if cases else 0.0
+                ),
+                "component_specialty_accuracy_when_automatic": exact_accuracy(
+                    component_automatic,
+                    "expected_specialty",
+                    "component_specialty",
+                ),
+                "component_urgency_accuracy_when_automatic": exact_accuracy(
+                    component_automatic,
+                    "expected_urgency",
+                    "component_urgency",
+                ),
+                "baseline_automatic_count": len(baseline_automatic),
+                "baseline_coverage": (
+                    len(baseline_automatic) / len(cases) if cases else 0.0
+                ),
+                "baseline_specialty_accuracy_when_automatic": exact_accuracy(
+                    baseline_automatic,
+                    "expected_specialty",
+                    "baseline_specialty",
+                ),
+                "baseline_urgency_accuracy_when_automatic": exact_accuracy(
+                    baseline_automatic,
+                    "expected_urgency",
+                    "baseline_urgency",
+                ),
+                "component_confusion": {
+                    "specialty": confusion_matrix(
+                        "expected_specialty",
+                        "component_specialty",
+                        specialties,
+                    ),
+                    "urgency": confusion_matrix(
+                        "expected_urgency",
+                        "component_urgency",
+                        urgencies,
+                    ),
+                },
+                "baseline_confusion": {
+                    "specialty": confusion_matrix(
+                        "expected_specialty",
+                        "baseline_specialty",
+                        specialties,
+                    ),
+                    "urgency": confusion_matrix(
+                        "expected_urgency",
+                        "baseline_urgency",
+                        urgencies,
+                    ),
+                },
+                "errors": sorted(
+                    [
+                        case
+                        for case in cases
+                        if (
+                            case["component_specialty"]
+                            != case["expected_specialty"]
+                            or case["component_urgency"]
+                            != case["expected_urgency"]
+                        )
+                    ],
+                    key=lambda error: (
+                        error["component_specialty"]
+                        == error["expected_specialty"],
+                        error["component_urgency"]
+                        == error["expected_urgency"],
+                        error["referral_id"],
+                    ),
+                )[:3],
             },
             ensure_ascii=False,
         )
     )
-    return 1 if urgent_as_regular else 0
+    return 1 if component_urgent_as_regular or baseline_urgent_as_regular else 0
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -10,7 +10,7 @@ from src.core.classifier import Neighbor
 from src.infrastructure.loaders import LabeledReferral
 
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "3"
 
 
 class VectorIndexError(RuntimeError):
@@ -28,6 +28,7 @@ class ReferralVectorIndex:
         try:
             sqlite_vec.load(self.connection)
         except sqlite3.OperationalError as exc:
+            self.connection.close()
             raise VectorIndexError(
                 "sqlite-vec could not be loaded."
             ) from exc
@@ -68,12 +69,43 @@ class ReferralVectorIndex:
                 urgency_rule_ids TEXT,
                 negated_signals TEXT,
                 fallback INTEGER NOT NULL,
+                requires_review INTEGER NOT NULL DEFAULT 0,
+                specialty_requires_review INTEGER NOT NULL DEFAULT 0,
+                urgency_requires_review INTEGER NOT NULL DEFAULT 0,
+                other_requires_review INTEGER NOT NULL DEFAULT 0,
                 review_reason TEXT,
                 final_specialty TEXT,
                 final_urgency TEXT
             );
             """
         )
+        columns = {
+            row[1]
+            for row in self.connection.execute(
+                "PRAGMA table_info(diagnostics)"
+            ).fetchall()
+        }
+        migrations = {
+            "requires_review": (
+                "ALTER TABLE diagnostics ADD COLUMN "
+                "requires_review INTEGER NOT NULL DEFAULT 0"
+            ),
+            "specialty_requires_review": (
+                "ALTER TABLE diagnostics ADD COLUMN "
+                "specialty_requires_review INTEGER NOT NULL DEFAULT 0"
+            ),
+            "urgency_requires_review": (
+                "ALTER TABLE diagnostics ADD COLUMN "
+                "urgency_requires_review INTEGER NOT NULL DEFAULT 0"
+            ),
+            "other_requires_review": (
+                "ALTER TABLE diagnostics ADD COLUMN "
+                "other_requires_review INTEGER NOT NULL DEFAULT 0"
+            ),
+        }
+        for column, statement in migrations.items():
+            if column not in columns:
+                self.connection.execute(statement)
 
     def initialize_vectors(
         self,
@@ -160,6 +192,42 @@ class ReferralVectorIndex:
                 "The staged vector index could not be activated."
             ) from exc
 
+    def metadata_matches(
+        self,
+        model_name: str,
+        source_hash: str,
+        redaction_config: str,
+        urgency_rule_version: str,
+        expected_rows: int,
+    ) -> bool:
+        """Check whether the active index matches current source/configuration."""
+        metadata = dict(
+            self.connection.execute(
+                "SELECT key, value FROM index_metadata"
+            ).fetchall()
+        )
+        if not self.has_active_index():
+            return False
+        try:
+            label_count = self.connection.execute(
+                "SELECT COUNT(*) FROM labeled_referrals"
+            ).fetchone()[0]
+            vector_count = self.connection.execute(
+                "SELECT COUNT(*) FROM referral_vectors"
+            ).fetchone()[0]
+        except sqlite3.OperationalError:
+            return False
+
+        return (
+            label_count == expected_rows
+            and vector_count == expected_rows
+            and metadata.get("schema_version") == SCHEMA_VERSION
+            and metadata.get("model_name") == model_name
+            and metadata.get("source_hash") == source_hash
+            and metadata.get("redaction_config") == redaction_config
+            and metadata.get("urgency_rule_version") == urgency_rule_version
+        )
+
     def search(
         self,
         query_vector: list[float],
@@ -237,8 +305,10 @@ class ReferralVectorIndex:
             INSERT OR REPLACE INTO diagnostics (
                 referral_id, knn_specialty, top_similarity, neighbor_ids,
                 specialty_votes, urgency_rule_ids, negated_signals,
-                fallback, review_reason, final_specialty, final_urgency
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                fallback, requires_review, specialty_requires_review,
+                urgency_requires_review, other_requires_review,
+                review_reason, final_specialty, final_urgency
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 values["referral_id"],
@@ -249,6 +319,10 @@ class ReferralVectorIndex:
                 values.get("urgency_rule_ids"),
                 values.get("negated_signals"),
                 int(bool(values.get("fallback"))),
+                int(bool(values.get("requires_review"))),
+                int(bool(values.get("specialty_requires_review"))),
+                int(bool(values.get("urgency_requires_review"))),
+                int(bool(values.get("other_requires_review"))),
                 values.get("review_reason"),
                 values.get("final_specialty"),
                 values.get("final_urgency"),
