@@ -538,8 +538,13 @@ def run_evaluation(
     database_path: Path,
     model: str,
     base_url: str,
+    audit_cases: list[dict[str, object]] | None = None,
 ) -> int:
-    """Run leave-one-out evaluation on the 40 labeled referrals."""
+    """Run leave-one-out evaluation on labeled referrals.
+
+    :param audit_cases: Optional sink for per-referral audit data. It contains
+        IDs, labels, rule IDs, and review flags, never referral text.
+    """
     referrals = load_referrals(referral_path)
     labels = load_labels(label_path)
     provider = _embedding_provider(model, base_url)
@@ -598,6 +603,9 @@ def run_evaluation(
                     component_specialty_requires_review
                     or component_urgency_requires_review
                 )
+                component_specialty_review_reason = (
+                    knn_result.review_reason
+                )
                 if (
                     component_requires_review
                     and component_urgency not in {"Urgente", "Revisión humana"}
@@ -614,6 +622,20 @@ def run_evaluation(
                     baseline.urgency_requires_review
                 )
                 component_requires_review = baseline_requires_review
+                component_specialty_review_reason = (
+                    "fallback_ambiguous"
+                    if baseline.specialty_requires_review
+                    else None
+                )
+
+            if not component_urgency_requires_review:
+                component_urgency_review_reason = None
+            elif guide.urgency == "Urgente":
+                component_urgency_review_reason = "urgent_rule"
+            elif not guide.matched_rule_ids:
+                component_urgency_review_reason = "no_matching_rule"
+            else:
+                component_urgency_review_reason = "conflicting_rules"
 
             component_wrong = (
                 component_specialty != label.specialty
@@ -642,6 +664,7 @@ def run_evaluation(
                 {
                     "referral_id": referral_id,
                     "expected_specialty": label.specialty,
+                    "alarm_label": label.alarm,
                     "component_specialty": component_specialty,
                     "baseline_specialty": baseline.specialty,
                     "expected_urgency": label.urgency,
@@ -653,6 +676,13 @@ def run_evaluation(
                     ),
                     "component_urgency_requires_review": (
                         component_urgency_requires_review
+                    ),
+                    "component_other_requires_review": False,
+                    "component_specialty_review_reason": (
+                        component_specialty_review_reason
+                    ),
+                    "component_urgency_review_reason": (
+                        component_urgency_review_reason
                     ),
                     "baseline_requires_review": baseline_requires_review,
                     "baseline_specialty_requires_review": (
@@ -666,6 +696,19 @@ def run_evaluation(
                         if knn_result is not None
                         else None
                     ),
+                    "neighbor_ids": (
+                        list(knn_result.neighbor_ids)
+                        if knn_result is not None
+                        else []
+                    ),
+                    "specialty_votes": (
+                        dict(knn_result.specialty_votes)
+                        if knn_result is not None
+                        else {}
+                    ),
+                    "guide_urgency": guide.urgency,
+                    "urgency_rule_ids": list(guide.matched_rule_ids),
+                    "negated_signals": list(guide.negated_signals),
                     "reason": "; ".join(reason_parts),
                 }
             )
@@ -734,6 +777,9 @@ def run_evaluation(
     )
     specialties = ALLOWED_SPECIALTIES
     urgencies = ("Urgente", "Preferente", "Regular", "Revisión humana")
+
+    if audit_cases is not None:
+        audit_cases.extend(cases)
 
     print(
         json.dumps(

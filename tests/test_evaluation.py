@@ -372,6 +372,7 @@ class TestReferralEvaluation(unittest.TestCase):
     ):
         embedding_provider.return_value = None
         output = io.StringIO()
+        audit_cases = []
         with tempfile.TemporaryDirectory() as directory:
             with redirect_stdout(output):
                 run_evaluation(
@@ -380,10 +381,20 @@ class TestReferralEvaluation(unittest.TestCase):
                     Path(directory) / "derivaciones.sqlite",
                     "embeddinggemma-2:latest",
                     "http://localhost:11434",
+                    audit_cases,
                 )
         result = json.loads(output.getvalue())
 
         self.assertEqual(result["evaluated"], 40)
+        self.assertEqual(len(audit_cases), 40)
+        self.assertTrue(
+            all(
+                "texto" not in case
+                and "urgency_rule_ids" in case
+                and "component_urgency_review_reason" in case
+                for case in audit_cases
+            )
+        )
         self.assertEqual(result["component_mode"], "keyword_fallback")
         self.assertIn("component_confusion", result)
         self.assertIn("specialty", result["component_confusion"])

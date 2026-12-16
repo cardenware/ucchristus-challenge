@@ -176,6 +176,17 @@ una urgencia etiquetada como urgente a Regular. La cobertura de KNN es solo
 5 %, y la exactitud de especialidad es limitada; estos resultados no respaldan
 uso autónomo ni clínico.
 
+En la auditoría leave-one-out de las urgencias, 27/40 casos no coincidieron con
+ninguna regla, 6/40 coincidieron con una regla urgente y no hubo conflictos
+entre reglas. Los otros 7 casos tuvieron una regla Preferente o Regular. Las
+8 urgencias etiquetadas quedaron como Urgente o en revisión; ninguna quedó
+como Regular. La falta de coincidencia con la guía es la causa principal de la
+revisión de urgencia.
+
+El análisis caso a caso de reglas aplicadas, desacuerdos y banderas de revisión
+está en `notebooks/review-audit.ipynb`. El notebook no muestra textos libres;
+solo usa las 40 derivaciones etiquetadas y las funciones de evaluación del CLI.
+
 Tres errores de especialidad observados:
 
 | Derivación | Etiqueta | KNN | Regla simple | Análisis |
