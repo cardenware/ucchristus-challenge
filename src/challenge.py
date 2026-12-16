@@ -14,7 +14,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.anonymizer import AnonymizationError, anonymize
-from src.core.classifier import classify_neighbors
+from src.core.classifier import classify_neighbors, select_specialty_proposal
 from src.core.urgency import (
     ALLOWED_SPECIALTIES,
     FallbackDecision,
@@ -127,6 +127,7 @@ def _explanation(
     specialty: str,
     urgency: str,
     fallback: bool = False,
+    specialty_source: str = "knn",
 ) -> str:
     """Create a short explanation quoting a relevant redacted detail."""
     clauses = [
@@ -176,8 +177,13 @@ def _explanation(
     if not cited:
         cited = "texto sin datos relevantes"
     fallback_note = "Respaldo local. " if fallback else ""
+    source_note = (
+        "Especialidad por palabras clave. "
+        if specialty_source == "keyword"
+        else ""
+    )
     return (
-        f"{fallback_note}Texto: {cited}. "
+        f"{fallback_note}{source_note}Texto: {cited}. "
         f"Propuesta {specialty}, prioridad {urgency}."
     )[:300]
 
@@ -209,6 +215,7 @@ def process_referral(
             "explicacion": "Texto no pudo ser anonimizado con seguridad.",
             "confianza": 0.0,
             "_knn_specialty": "Otra",
+            "_specialty_source": "none",
             "_fallback": False,
             "_review_reason": "redaction_failure",
             "_requires_review": True,
@@ -231,7 +238,15 @@ def process_referral(
             query_vector = provider.embed_query(redacted)
             neighbors = index.search(query_vector)
             knn_result = classify_neighbors(neighbors)
+            keyword_decision = evaluate_fallback(redacted)
+            specialty_proposal = select_specialty_proposal(
+                keyword_decision,
+                knn_result,
+            )
             knn_specialty = knn_result.specialty
+            final_specialty = specialty_proposal.specialty
+            specialty_review = specialty_proposal.requires_review
+            specialty_source = specialty_proposal.source
             top_similarity = knn_result.top_similarity
             neighbor_ids = knn_result.neighbor_ids
             specialty_votes = knn_result.specialty_votes
@@ -242,6 +257,9 @@ def process_referral(
                 if fallback.specialty in ALLOWED_SPECIALTIES
                 else "Otra"
             )
+            knn_specialty = final_specialty
+            specialty_review = fallback.specialty_requires_review
+            specialty_source = "fallback"
             final_urgency = fallback.urgency
             review_reason = _fallback_review_reason(fallback)
             if fallback.requires_review and final_urgency != "Urgente":
@@ -255,9 +273,11 @@ def process_referral(
                     final_specialty,
                     final_urgency,
                     fallback=True,
+                    specialty_source=specialty_source,
                 ),
                 "confianza": 0.0,
                 "_knn_specialty": final_specialty,
+                "_specialty_source": specialty_source,
                 "_fallback": True,
                 "_review_reason": review_reason,
                 "_requires_review": fallback.requires_review,
@@ -285,6 +305,9 @@ def process_referral(
             if fallback.specialty in ALLOWED_SPECIALTIES
             else "Otra"
         )
+        knn_specialty = final_specialty
+        specialty_review = fallback.specialty_requires_review
+        specialty_source = "fallback"
         final_urgency = fallback.urgency
         if fallback.requires_review and final_urgency != "Urgente":
             final_urgency = "Revisión humana"
@@ -297,9 +320,11 @@ def process_referral(
                 final_specialty,
                 final_urgency,
                 fallback=True,
+                specialty_source=specialty_source,
             ),
             "confianza": 0.0,
             "_knn_specialty": final_specialty,
+            "_specialty_source": specialty_source,
             "_fallback": True,
             "_review_reason": _fallback_review_reason(fallback),
             "_requires_review": fallback.requires_review,
@@ -318,14 +343,12 @@ def process_referral(
         None,
     )
 
-    final_specialty = knn_specialty
-    specialty_review = knn_result.requires_review
     urgency_review = urgency_review or guide.requires_review
     requires_review = specialty_review or urgency_review
     review_reasons = []
     if specialty_review:
         review_reasons.append(
-            f"specialty:{knn_result.review_reason or 'uncertain'}"
+            f"specialty:{specialty_proposal.review_reason or 'uncertain'}"
         )
     if urgency_review:
         review_reasons.append("urgency:guide_requires_review")
@@ -337,9 +360,15 @@ def process_referral(
         "derivacion_id": referral_id,
         "especialidad": final_specialty,
         "urgencia": final_urgency,
-        "explicacion": _explanation(redacted, final_specialty, final_urgency),
+        "explicacion": _explanation(
+            redacted,
+            final_specialty,
+            final_urgency,
+            specialty_source=specialty_source,
+        ),
         "confianza": top_similarity,
         "_knn_specialty": knn_specialty,
+        "_specialty_source": specialty_source,
         "_fallback": False,
         "_review_reason": review_reason,
         "_requires_review": requires_review,
@@ -406,6 +435,7 @@ def _diagnostic_values(result: dict[str, object]) -> dict[str, object]:
         ),
         "fallback": result["_fallback"],
         "requires_review": result["_requires_review"],
+        "specialty_source": result["_specialty_source"],
         "specialty_requires_review": result[
             "_specialty_requires_review"
         ],
@@ -508,6 +538,7 @@ def run_query(
                 "explicacion": result["explicacion"],
                 "confianza": result["confianza"],
                 "mecanismo_respaldo": result["_fallback"],
+                "fuente_especialidad": result["_specialty_source"],
                 "requiere_revision": result["_requires_review"],
                 "requiere_revision_especialidad": result[
                     "_specialty_requires_review"
@@ -589,6 +620,10 @@ def run_evaluation(
                         exclude_referral_id=referral_id,
                     )
                 )
+                hybrid_proposal = select_specialty_proposal(
+                    baseline,
+                    knn_result,
+                )
                 component_specialty = knn_result.specialty
                 component_urgency, guide_requires_review = (
                     combine_guide_and_semantic(guide, None)
@@ -606,6 +641,24 @@ def run_evaluation(
                 component_specialty_review_reason = (
                     knn_result.review_reason
                 )
+                hybrid_specialty = hybrid_proposal.specialty
+                hybrid_specialty_requires_review = (
+                    hybrid_proposal.requires_review
+                )
+                hybrid_specialty_source = hybrid_proposal.source
+                hybrid_urgency = component_urgency
+                hybrid_urgency_requires_review = (
+                    guide.requires_review or guide_requires_review
+                )
+                hybrid_requires_review = (
+                    hybrid_specialty_requires_review
+                    or hybrid_urgency_requires_review
+                )
+                if (
+                    hybrid_requires_review
+                    and hybrid_urgency not in {"Urgente", "Revisión humana"}
+                ):
+                    hybrid_urgency = "Revisión humana"
                 if (
                     component_requires_review
                     and component_urgency not in {"Urgente", "Revisión humana"}
@@ -627,6 +680,16 @@ def run_evaluation(
                     if baseline.specialty_requires_review
                     else None
                 )
+                hybrid_specialty = baseline.specialty
+                hybrid_specialty_requires_review = (
+                    baseline.specialty_requires_review
+                )
+                hybrid_specialty_source = "fallback"
+                hybrid_urgency = baseline_urgency
+                hybrid_urgency_requires_review = (
+                    baseline.urgency_requires_review
+                )
+                hybrid_requires_review = baseline_requires_review
 
             if not component_urgency_requires_review:
                 component_urgency_review_reason = None
@@ -684,6 +747,16 @@ def run_evaluation(
                     "component_urgency_review_reason": (
                         component_urgency_review_reason
                     ),
+                    "hybrid_specialty": hybrid_specialty,
+                    "hybrid_urgency": hybrid_urgency,
+                    "hybrid_requires_review": hybrid_requires_review,
+                    "hybrid_specialty_requires_review": (
+                        hybrid_specialty_requires_review
+                    ),
+                    "hybrid_urgency_requires_review": (
+                        hybrid_urgency_requires_review
+                    ),
+                    "hybrid_specialty_source": hybrid_specialty_source,
                     "baseline_requires_review": baseline_requires_review,
                     "baseline_specialty_requires_review": (
                         baseline.specialty_requires_review
@@ -765,6 +838,10 @@ def run_evaluation(
         case for case in cases
         if not case["baseline_requires_review"]
     ]
+    hybrid_automatic = [
+        case for case in cases
+        if not case["hybrid_requires_review"]
+    ]
     component_urgent_as_regular = sum(
         case["expected_urgency"] == "Urgente"
         and case["component_urgency"] == "Regular"
@@ -773,6 +850,11 @@ def run_evaluation(
     baseline_urgent_as_regular = sum(
         case["expected_urgency"] == "Urgente"
         and case["baseline_urgency"] == "Regular"
+        for case in cases
+    )
+    hybrid_urgent_as_regular = sum(
+        case["expected_urgency"] == "Urgente"
+        and case["hybrid_urgency"] == "Regular"
         for case in cases
     )
     specialties = ALLOWED_SPECIALTIES
@@ -786,7 +868,7 @@ def run_evaluation(
             {
                 "evaluated": len(labels),
                 "component_mode": (
-                    "knn_leave_one_out"
+                    "hybrid_keyword_knn_leave_one_out"
                     if provider is not None
                     else "keyword_fallback"
                 ),
@@ -818,13 +900,27 @@ def run_evaluation(
                         "baseline_urgency",
                     )
                 ),
+                "hybrid_specialty_accuracy": exact_accuracy(
+                    cases,
+                    "expected_specialty",
+                    "hybrid_specialty",
+                ),
+                "hybrid_urgency_accuracy": exact_accuracy(
+                    cases,
+                    "expected_urgency",
+                    "hybrid_urgency",
+                ),
                 "component_urgent_as_regular": component_urgent_as_regular,
                 "baseline_urgent_as_regular": baseline_urgent_as_regular,
+                "hybrid_urgent_as_regular": hybrid_urgent_as_regular,
                 "component_review_count": sum(
                     bool(case["component_requires_review"]) for case in cases
                 ),
                 "baseline_review_count": sum(
                     bool(case["baseline_requires_review"]) for case in cases
+                ),
+                "hybrid_review_count": sum(
+                    bool(case["hybrid_requires_review"]) for case in cases
                 ),
                 "component_specialty_review_count": sum(
                     bool(case["component_specialty_requires_review"])
@@ -832,6 +928,14 @@ def run_evaluation(
                 ),
                 "component_urgency_review_count": sum(
                     bool(case["component_urgency_requires_review"])
+                    for case in cases
+                ),
+                "hybrid_specialty_review_count": sum(
+                    bool(case["hybrid_specialty_requires_review"])
+                    for case in cases
+                ),
+                "hybrid_urgency_review_count": sum(
+                    bool(case["hybrid_urgency_requires_review"])
                     for case in cases
                 ),
                 "baseline_specialty_review_count": sum(
@@ -859,6 +963,20 @@ def run_evaluation(
                 "baseline_automatic_count": len(baseline_automatic),
                 "baseline_coverage": (
                     len(baseline_automatic) / len(cases) if cases else 0.0
+                ),
+                "hybrid_automatic_count": len(hybrid_automatic),
+                "hybrid_coverage": (
+                    len(hybrid_automatic) / len(cases) if cases else 0.0
+                ),
+                "hybrid_specialty_accuracy_when_automatic": exact_accuracy(
+                    hybrid_automatic,
+                    "expected_specialty",
+                    "hybrid_specialty",
+                ),
+                "hybrid_urgency_accuracy_when_automatic": exact_accuracy(
+                    hybrid_automatic,
+                    "expected_urgency",
+                    "hybrid_urgency",
                 ),
                 "baseline_specialty_accuracy_when_automatic": exact_accuracy(
                     baseline_automatic,
@@ -894,6 +1012,18 @@ def run_evaluation(
                         urgencies,
                     ),
                 },
+                "hybrid_confusion": {
+                    "specialty": confusion_matrix(
+                        "expected_specialty",
+                        "hybrid_specialty",
+                        specialties,
+                    ),
+                    "urgency": confusion_matrix(
+                        "expected_urgency",
+                        "hybrid_urgency",
+                        urgencies,
+                    ),
+                },
                 "errors": sorted(
                     [
                         case
@@ -913,11 +1043,34 @@ def run_evaluation(
                         error["referral_id"],
                     ),
                 )[:3],
+                "hybrid_errors": sorted(
+                    [
+                        case
+                        for case in cases
+                        if (
+                            case["hybrid_specialty"]
+                            != case["expected_specialty"]
+                            or case["hybrid_urgency"]
+                            != case["expected_urgency"]
+                        )
+                    ],
+                    key=lambda error: (
+                        error["hybrid_specialty"]
+                        == error["expected_specialty"],
+                        error["hybrid_urgency"]
+                        == error["expected_urgency"],
+                        error["referral_id"],
+                    ),
+                )[:3],
             },
             ensure_ascii=False,
         )
     )
-    return 1 if component_urgent_as_regular or baseline_urgent_as_regular else 0
+    return 1 if (
+        component_urgent_as_regular
+        or baseline_urgent_as_regular
+        or hybrid_urgent_as_regular
+    ) else 0
 
 
 def build_parser() -> argparse.ArgumentParser:

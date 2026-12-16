@@ -149,20 +149,22 @@ uv run derivaciones evaluate
 ```
 
 La evaluación usa las 40 derivaciones etiquetadas, excluye la fila evaluada de
-sus vecinos y compara el componente con la regla simple. La medición registrada
-con `embeddinggemma-2:latest` fue:
+sus vecinos y compara KNN, la regla simple y el selector híbrido. El híbrido
+usa la especialidad de palabras clave cuando esta queda resuelta; si no, usa la
+propuesta KNN y conserva su marca de revisión. La urgencia sigue dependiendo
+de la guía. La medición registrada con `embeddinggemma-2:latest` fue:
 
-| Métrica (40 casos) | KNN + guía | Respaldo por palabras clave |
-|---|---:|---:|
-| Especialidad exacta | 57,5 % (23/40) | 57,5 % (23/40) |
-| Urgencia exacta | 20 % (8/40) | 30 % (12/40) |
-| Urgentes clasificados como Regular | 0/8 | 0/8 |
-| Casos marcados para revisión humana | 38/40 | 33/40 |
-| Revisión de especialidad | 26/40 | 14/40 |
-| Revisión de urgencia | 33/40 | 33/40 |
-| Cobertura sin revisión | 5 % (2/40) | 17,5 % (7/40) |
-| Exactitud de especialidad sin revisión | 50 % (1/2) | 57,1 % (4/7) |
-| Exactitud de urgencia sin revisión | 100 % (2/2) | 85,7 % (6/7) |
+| Métrica (40 casos) | KNN + guía | Regla simple | Híbrido |
+|---|---:|---:|---:|
+| Especialidad exacta | 57,5 % (23/40) | 57,5 % (23/40) | 75 % (30/40) |
+| Urgencia exacta | 20 % (8/40) | 30 % (12/40) | 30 % (12/40) |
+| Urgentes clasificados como Regular | 0/8 | 0/8 | 0/8 |
+| Casos marcados para revisión humana | 38/40 | 33/40 | 33/40 |
+| Revisión de especialidad | 26/40 | 14/40 | 10/40 |
+| Revisión de urgencia | 33/40 | 33/40 | 33/40 |
+| Cobertura sin revisión | 5 % (2/40) | 17,5 % (7/40) | 17,5 % (7/40) |
+| Exactitud de especialidad sin revisión | 50 % (1/2) | 57,1 % (4/7) | 57,1 % (4/7) |
+| Exactitud de urgencia sin revisión | 100 % (2/2) | 85,7 % (6/7) | 85,7 % (6/7) |
 
 La exactitud de urgencia cuenta `Revisión humana` como distinta de las etiquetas
 Urgente/Preferente/Regular; por eso penaliza las derivaciones seguras que el
@@ -170,11 +172,39 @@ sistema no pudo resolver automáticamente. El conteo de revisión es por caso,
 sin sumar por separado las dudas de especialidad y urgencia; los conteos por
 dimensión sí pueden solaparse. La exactitud "sin revisión" considera solo los
 casos en que ninguna dimensión pidió revisión. `evaluate` también imprime
-matrices de confusión (`component_confusion` y `baseline_confusion`): cada fila
-es la etiqueta real y cada columna la propuesta. La prioridad es no rebajar
-una urgencia etiquetada como urgente a Regular. La cobertura de KNN es solo
-5 %, y la exactitud de especialidad es limitada; estos resultados no respaldan
-uso autónomo ni clínico.
+matrices de confusión (`component_confusion`, `baseline_confusion` y
+`hybrid_confusion`): cada fila es la etiqueta real y cada columna la propuesta.
+El híbrido aumentó la exactitud global de especialidad frente a KNN y a la regla
+simple, pero no aumentó la cobertura sin revisión ni la exactitud selectiva.
+La cobertura de KNN es solo 5 %, y la exactitud sigue siendo limitada; estos
+resultados preliminares, medidos sobre las mismas 40 etiquetas usadas para
+desarrollar la combinación, no respaldan uso autónomo ni clínico.
+
+### Criterio para detener iteraciones
+
+El prototipo se considera listo para presentar cuando cumple los cinco
+criterios de aceptación de `context/instructions.md` (CA1-CA5). La métrica
+principal de seguridad es la tasa de urgencias etiquetadas como Urgente que el
+sistema propone como Regular:
+
+```text
+tasa de urgencia insegura = urgentes etiquetadas como Regular / 8
+objetivo de aceptación = 0/8 (0 %)
+```
+
+Una propuesta `Revisión humana` cuenta como resultado seguro para este criterio,
+según R3. Además, deben pasar las pruebas de privacidad de las 10 derivaciones
+con PII, el límite de 30 palabras y la evidencia en cada explicación, y el
+respaldo debe identificarse cuando el servicio falla. El README debe mostrar la
+comparación con la regla simple y tres errores explicados (CA2-CA5).
+
+La exactitud, la cobertura sin revisión y la exactitud selectiva se informan y
+se comparan, pero las instrucciones no fijan umbrales de aprobación para ellas;
+no se deben convertir en metas arbitrarias ni seguir iterando para optimizarlas
+con las mismas 40 etiquetas. Si falla cualquiera de CA1-CA5, se corrige y se
+repite la verificación correspondiente. Si pasan todos, se detiene la iteración
+del prototipo y se presentan también sus limitaciones; esto no equivale a
+validación clínica.
 
 En la auditoría leave-one-out de las urgencias, 27/40 casos no coincidieron con
 ninguna regla, 6/40 coincidieron con una regla urgente y no hubo conflictos
@@ -187,7 +217,7 @@ El análisis caso a caso de reglas aplicadas, desacuerdos y banderas de revisió
 está en `notebooks/review-audit.ipynb`. El notebook no muestra textos libres;
 solo usa las 40 derivaciones etiquetadas y las funciones de evaluación del CLI.
 
-Tres errores de especialidad observados:
+Tres errores de especialidad de KNN observados:
 
 | Derivación | Etiqueta | KNN | Regla simple | Análisis |
 |---|---|---|---|---|

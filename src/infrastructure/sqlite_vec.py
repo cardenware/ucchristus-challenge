@@ -10,7 +10,7 @@ from src.core.classifier import Neighbor
 from src.infrastructure.loaders import LabeledReferral
 
 
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "4"
 
 
 class VectorIndexError(RuntimeError):
@@ -73,6 +73,7 @@ class ReferralVectorIndex:
                 specialty_requires_review INTEGER NOT NULL DEFAULT 0,
                 urgency_requires_review INTEGER NOT NULL DEFAULT 0,
                 other_requires_review INTEGER NOT NULL DEFAULT 0,
+                specialty_source TEXT NOT NULL DEFAULT 'fallback',
                 review_reason TEXT,
                 final_specialty TEXT,
                 final_urgency TEXT
@@ -101,6 +102,10 @@ class ReferralVectorIndex:
             "other_requires_review": (
                 "ALTER TABLE diagnostics ADD COLUMN "
                 "other_requires_review INTEGER NOT NULL DEFAULT 0"
+            ),
+            "specialty_source": (
+                "ALTER TABLE diagnostics ADD COLUMN "
+                "specialty_source TEXT NOT NULL DEFAULT 'fallback'"
             ),
         }
         for column, statement in migrations.items():
@@ -307,8 +312,9 @@ class ReferralVectorIndex:
                 specialty_votes, urgency_rule_ids, negated_signals,
                 fallback, requires_review, specialty_requires_review,
                 urgency_requires_review, other_requires_review,
-                review_reason, final_specialty, final_urgency
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                specialty_source, review_reason, final_specialty,
+                final_urgency
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 values["referral_id"],
@@ -323,6 +329,7 @@ class ReferralVectorIndex:
                 int(bool(values.get("specialty_requires_review"))),
                 int(bool(values.get("urgency_requires_review"))),
                 int(bool(values.get("other_requires_review"))),
+                values.get("specialty_source", "fallback"),
                 values.get("review_reason"),
                 values.get("final_specialty"),
                 values.get("final_urgency"),

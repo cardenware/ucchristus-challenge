@@ -16,10 +16,12 @@ from src.anonymizer import AnonymizationError, _load_nlp, anonymize
 from src.challenge import (
     _explanation,
     initialize_index,
+    process_referral,
     run_batch,
     run_evaluation,
     run_query,
 )
+from src.core.classifier import Neighbor
 from src.core.urgency import evaluate_fallback
 from src.infrastructure.loaders import load_labels, load_referrals
 from src.infrastructure.sqlite_vec import ReferralVectorIndex
@@ -44,6 +46,32 @@ class TestReferralEvaluation(unittest.TestCase):
         self.assertIn("Psoriasis extensa", explanation)
         self.assertIn("Respaldo local.", explanation)
         self.assertLessEqual(len(explanation.split()), 30)
+
+    def test_resolved_keyword_source_is_marked_in_explanation(self):
+        provider = Mock()
+        provider.embed_query.return_value = [1.0]
+        index = Mock()
+        index.has_active_index.return_value = True
+        index.search.return_value = [
+            Neighbor(
+                referral_id=f"DER-{number}",
+                specialty="Cardiología",
+                urgency="Regular",
+                similarity=0.95 - number / 1000,
+            )
+            for number in range(5)
+        ]
+
+        result = process_referral(
+            "DER-QUERY",
+            "Control anual de condición estable sin síntomas.",
+            {},
+            index,
+            provider,
+        )
+
+        self.assertEqual(result["_specialty_source"], "keyword")
+        self.assertIn("Especialidad por palabras clave.", result["explicacion"])
 
     @patch("src.anonymizer._load_nlp")
     def test_ten_pii_referrals_leave_no_contact_values(self, load_nlp):
@@ -310,19 +338,27 @@ class TestReferralEvaluation(unittest.TestCase):
         embedding_provider.return_value = None
         with tempfile.TemporaryDirectory() as directory:
             output = io.StringIO()
+            database = Path(directory) / "derivaciones.sqlite"
             with redirect_stdout(output):
                 run_query(
                     "Control anual sin síntomas.",
                     "DER-QUERY",
                     REFERRALS,
                     LABELS,
-                    Path(directory) / "derivaciones.sqlite",
+                    database,
                     "embeddinggemma-2:latest",
                     "http://localhost:11434",
                 )
             result = json.loads(output.getvalue())
+            with closing(sqlite3.connect(database)) as connection:
+                source = connection.execute(
+                    "SELECT specialty_source FROM diagnostics "
+                    "WHERE referral_id = 'DER-QUERY'"
+                ).fetchone()[0]
 
         self.assertTrue(result["mecanismo_respaldo"])
+        self.assertEqual(result["fuente_especialidad"], "fallback")
+        self.assertEqual(source, "fallback")
         self.assertIn("Respaldo local.", result["explicacion"])
         self.assertIn("requiere_revision", result)
         self.assertIn("requiere_revision_especialidad", result)
@@ -397,6 +433,7 @@ class TestReferralEvaluation(unittest.TestCase):
         )
         self.assertEqual(result["component_mode"], "keyword_fallback")
         self.assertIn("component_confusion", result)
+        self.assertIn("hybrid_confusion", result)
         self.assertIn("specialty", result["component_confusion"])
         self.assertIn("urgency", result["component_confusion"])
         self.assertEqual(
@@ -410,6 +447,21 @@ class TestReferralEvaluation(unittest.TestCase):
         self.assertEqual(
             result["component_coverage"],
             result["baseline_coverage"],
+        )
+        self.assertEqual(
+            result["hybrid_specialty_accuracy"],
+            result["baseline_specialty_accuracy"],
+        )
+        self.assertEqual(
+            result["hybrid_coverage"],
+            result["baseline_coverage"],
+        )
+        self.assertTrue(
+            all(
+                "hybrid_specialty" in case
+                and "hybrid_specialty_source" in case
+                for case in audit_cases
+            )
         )
 
 

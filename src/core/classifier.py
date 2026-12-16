@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from math import sqrt
 
-from src.core.urgency import ALLOWED_SPECIALTIES
+from src.core.urgency import ALLOWED_SPECIALTIES, FallbackDecision
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +26,39 @@ class KNNResult:
     specialty_votes: dict[str, int]
     requires_review: bool
     review_reason: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class SpecialtyProposal:
+    """Selected specialty source and its review status."""
+
+    specialty: str
+    source: str
+    requires_review: bool
+    review_reason: str | None
+
+
+def select_specialty_proposal(
+    keyword_decision: FallbackDecision,
+    knn_result: KNNResult,
+) -> SpecialtyProposal:
+    """Prefer a resolved keyword result; use KNN when keywords are uncertain."""
+    if (
+        not keyword_decision.specialty_requires_review
+        and keyword_decision.specialty in ALLOWED_SPECIALTIES
+    ):
+        return SpecialtyProposal(
+            specialty=keyword_decision.specialty,
+            source="keyword",
+            requires_review=False,
+            review_reason=None,
+        )
+    return SpecialtyProposal(
+        specialty=knn_result.specialty,
+        source="knn",
+        requires_review=knn_result.requires_review,
+        review_reason=knn_result.review_reason,
+    )
 
 
 def normalize(vector: list[float]) -> list[float]:

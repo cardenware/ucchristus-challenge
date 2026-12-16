@@ -35,6 +35,7 @@ class TestDiagnosticsMigration(unittest.TestCase):
         self.assertIn("specialty_requires_review", columns)
         self.assertIn("urgency_requires_review", columns)
         self.assertIn("other_requires_review", columns)
+        self.assertIn("specialty_source", columns)
 
 
 if __name__ == "__main__":
