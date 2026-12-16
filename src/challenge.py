@@ -738,6 +738,7 @@ def run_query(
                 "motivo_revision": result["_review_reason"],
             },
             ensure_ascii=False,
+            indent=4
         )
     )
     if index is not None:
@@ -1249,6 +1250,7 @@ def run_evaluation(
                 )[:3],
             },
             ensure_ascii=False,
+            indent=4
         )
     )
     return 1 if (
