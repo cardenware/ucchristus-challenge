@@ -1,0 +1,104 @@
+"""Five-neighbor cosine specialty classifier."""
+
+from dataclasses import dataclass
+from math import sqrt
+
+
+@dataclass(frozen=True, slots=True)
+class Neighbor:
+    """One labeled vector and its cosine similarity."""
+
+    referral_id: str
+    specialty: str
+    urgency: str
+    similarity: float
+
+
+@dataclass(frozen=True, slots=True)
+class KNNResult:
+    """Specialty-only KNN result."""
+
+    specialty: str
+    top_similarity: float
+    neighbor_ids: tuple[str, ...]
+    specialty_votes: dict[str, int]
+    requires_review: bool
+    review_reason: str | None
+
+
+def normalize(vector: list[float]) -> list[float]:
+    """Normalize a vector for cosine scoring."""
+    magnitude = sqrt(sum(value * value for value in vector))
+    if magnitude == 0:
+        return [0.0] * len(vector)
+    return [value / magnitude for value in vector]
+
+
+def cosine_similarity(left: list[float], right: list[float]) -> float:
+    """Calculate cosine similarity between normalized vectors."""
+    if len(left) != len(right):
+        raise ValueError("Vector dimensions differ.")
+    left_normalized = normalize(left)
+    right_normalized = normalize(right)
+    return max(
+        -1.0,
+        min(1.0, sum(a * b for a, b in zip(left_normalized, right_normalized))),
+    )
+
+
+def classify_neighbors(
+    neighbors: list[Neighbor],
+    threshold: float = 0.90,
+) -> KNNResult:
+    """Rank five neighbors and require a 3-of-5 specialty majority."""
+    ranked = sorted(neighbors, key=lambda neighbor: neighbor.similarity, reverse=True)[:5]
+    top_similarity = ranked[0].similarity if ranked else 0.0
+    neighbor_ids = tuple(neighbor.referral_id for neighbor in ranked)
+    votes: dict[str, int] = {}
+    for neighbor in ranked:
+        votes[neighbor.specialty] = votes.get(neighbor.specialty, 0) + 1
+
+    if top_similarity < threshold:
+        return KNNResult(
+            "Revisión humana",
+            top_similarity,
+            neighbor_ids,
+            votes,
+            True,
+            "low_similarity",
+        )
+
+    top_specialties = sorted(
+        (count, specialty)
+        for specialty, count in votes.items()
+    )
+    majority_count = max(votes.values(), default=0)
+    if majority_count < 3:
+        return KNNResult(
+            "Revisión humana",
+            top_similarity,
+            neighbor_ids,
+            votes,
+            True,
+            "no_clear_specialty_majority",
+        )
+
+    winners = [specialty for specialty, count in votes.items() if count == majority_count]
+    if len(winners) != 1:
+        return KNNResult(
+            "Revisión humana",
+            top_similarity,
+            neighbor_ids,
+            votes,
+            True,
+            "tie",
+        )
+
+    return KNNResult(
+        winners[0],
+        top_similarity,
+        neighbor_ids,
+        votes,
+        False,
+        None,
+    )

@@ -8,3 +8,7 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Generated application artifacts
+derivaciones.sqlite
+06_derivaciones/salida.csv

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.anonymizer import anonymize
+from src.core.preprocessing import AnonymizationError
 
 
 class TestAnonymize(unittest.TestCase):
@@ -45,6 +46,35 @@ class TestAnonymize(unittest.TestCase):
         text = "Derivación para control de rutina."
 
         self.assertEqual(anonymize(text), text)
+
+    @patch("src.anonymizer._load_nlp")
+    def test_merges_overlapping_entity_ranges(self, load_nlp):
+        text = "Paciente juan.perez@example.com 12.345.678-5."
+        email_start = text.index("juan")
+        rut_start = text.index("12.")
+        load_nlp.return_value.return_value = SimpleNamespace(
+            ents=[
+                SimpleNamespace(
+                    start_char=email_start,
+                    end_char=email_start + len("juan.perez@example.com"),
+                    label_="PER",
+                )
+            ]
+        )
+
+        result = anonymize(text)
+
+        self.assertIn("[EMAIL]", result)
+        self.assertIn("[RUT]", result)
+        self.assertNotIn("juan.perez@example.com", result)
+        self.assertNotIn("12.345.678-5", result)
+
+    @patch("src.anonymizer._load_nlp")
+    def test_model_failure_is_fail_closed(self, load_nlp):
+        load_nlp.side_effect = RuntimeError("spaCy unavailable")
+
+        with self.assertRaises(AnonymizationError):
+            anonymize("Paciente con dolor de pecho.")
 
 
 if __name__ == "__main__":

@@ -5,7 +5,23 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+    "es-core-news-lg",
+    "langchain-ollama>=1.2.0",
     "matplotlib>=3.11.2",
     "pandas>=3.1.2",
     "spacy>=3.8.21",
+    "sqlite-vec>=0.1.9",
 ]
+
+[project.scripts]
+derivaciones = "src.challenge:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["src", "src.core", "src.infrastructure"]
+
+[tool.uv.sources]
+es-core-news-lg = { url = "https://github.com/explosion/spacy-models/releases/download/es_core_news_lg-3.8.0/es_core_news_lg-3.8.0-py3-none-any.whl" }
