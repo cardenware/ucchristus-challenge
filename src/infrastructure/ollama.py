@@ -3,6 +3,7 @@ from typing import Protocol
 
 from httpx import HTTPError
 
+from src.config.settings import OLLAMA_BASE_URL, OLLAMA_MODEL
 from src.core.urgency import FallbackDecision, evaluate_fallback
 
 
@@ -44,8 +45,8 @@ class OllamaUnavailableError(RuntimeError):
 
 
 def create_embeddings(
-    model: str = "embeddinggemma-2:latest",
-    base_url: str = "http://localhost:11434",
+    model: str = OLLAMA_MODEL,
+    base_url: str = OLLAMA_BASE_URL,
 ) -> EmbeddingProvider:
     try:
         from langchain_ollama import OllamaEmbeddings

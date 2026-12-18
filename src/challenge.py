@@ -1,19 +1,31 @@
 """Terminal application for the fictitious medical-referral prototype."""
 
 import argparse
-import csv
-import hashlib
 import json
 from pathlib import Path
 import re
-import sys
 from typing import Iterable
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
-from src.anonymizer import AnonymizationError, anonymize
+from src.config.settings import (
+    DEFAULT_DATABASE,
+    DEFAULT_LABELS,
+    DEFAULT_OUTPUT,
+    DEFAULT_REFERRALS,
+    OLLAMA_BASE_URL,
+    OLLAMA_MODEL,
+    PRIMARY_OUTPUT_FIELDS,
+    REDACTION_CONFIG,
+    REVIEW_OUTPUT_FIELDS,
+    REVIEW_REASON_EXPLANATIONS,
+    URGENCY_RULE_VERSION,
+)
+from src.utils.anonymizer import AnonymizationError, anonymize
+from src.utils.folders import (
+    remove_file,
+    review_output_path,
+    source_hash,
+    write_csv_atomic,
+)
 from src.core.classifier import classify_neighbors, select_specialty_proposal
 from src.core.urgency import (
     ALLOWED_SPECIALTIES,
@@ -32,64 +44,14 @@ from src.infrastructure.ollama import (
 from src.infrastructure.sqlite_vec import ReferralVectorIndex, VectorIndexError
 
 
-ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_REFERRALS = ROOT / "06_derivaciones" / "derivaciones.csv"
-DEFAULT_LABELS = ROOT / "06_derivaciones" / "etiquetas.csv"
-DEFAULT_OUTPUT = ROOT / "output" / "salida.csv"
-REVIEW_OUTPUT_NAME = "revision_revisores.csv"
-DEFAULT_DATABASE = ROOT / "derivaciones.sqlite"
-
-REVIEW_OUTPUT_FIELDS = [
-    "derivacion_id",
-    "urgencia",
-    "requiere_revision",
-    "requiere_revision_especialidad",
-    "codigo_motivo_especialidad",
-    "motivo_especialidad",
-    "requiere_revision_urgencia",
-    "codigo_motivo_urgencia",
-    "motivo_urgencia",
-    "requiere_revision_adicional",
-    "codigo_motivo_adicional",
-    "motivo_adicional",
-    "reglas_urgencia",
-]
-
-REVIEW_REASON_EXPLANATIONS = {
-    "specialty:low_similarity": (
-        "Los casos etiquetados más similares no son suficientemente "
-        "cercanos; confirme la especialidad propuesta."
-    ),
-    "specialty:no_clear_specialty_majority": (
-        "Los casos similares no coinciden en una mayoría suficiente; "
-        "confirme la especialidad propuesta."
-    ),
-    "specialty:tie": (
-        "Hay un empate entre las especialidades sugeridas; confirme "
-        "manualmente la especialidad."
-    ),
-    "specialty:fallback_ambiguous": (
-        "Las reglas locales no determinaron claramente la especialidad; "
-        "confirme la propuesta."
-    ),
-    "urgency:guide_requires_review": (
-        "La guía de urgencia requiere una revisión humana para confirmar "
-        "la prioridad propuesta."
-    ),
-    "other:redaction_failure": (
-        "El texto no pudo anonimizarse con seguridad; revise el caso por "
-        "un canal protegido."
-    ),
-}
-
-
 def _source_hash(referral_path: Path, label_path: Path) -> str:
     """Hash the challenge source files and redaction/config identity."""
-    digest = hashlib.sha256()
-    for path in (referral_path, label_path):
-        digest.update(path.read_bytes())
-    digest.update(b"es_core_news_lg|regex-v2|urgency-v2")
-    return digest.hexdigest()
+    return source_hash(
+        referral_path,
+        label_path,
+        REDACTION_CONFIG,
+        URGENCY_RULE_VERSION,
+    )
 
 
 def _embedding_provider(model: str, base_url: str):
@@ -428,34 +390,18 @@ def process_referral(
 
 def write_output(results: Iterable[dict[str, object]], output_path: Path) -> None:
     """Write a validated batch CSV atomically."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = output_path.with_name(f"{output_path.name}.tmp")
-    try:
-        with temporary_path.open("w", encoding="utf-8", newline="") as handle:
-            writer = csv.DictWriter(
-                handle,
-                fieldnames=[
-                    "derivacion_id",
-                    "especialidad",
-                    "urgencia",
-                    "explicacion",
-                    "confianza",
-                ],
-            )
-            writer.writeheader()
-            for result in results:
-                explanation = str(result["explicacion"])
-                if len(explanation.split()) > 30:
-                    raise ValueError("Explanation exceeds 30 words.")
-                writer.writerow(
-                    {
-                        field: result[field]
-                        for field in writer.fieldnames
-                    }
-                )
-        temporary_path.replace(output_path)
-    finally:
-        temporary_path.unlink(missing_ok=True)
+    result_list = list(results)
+    for result in result_list:
+        if len(str(result["explicacion"]).split()) > 30:
+            raise ValueError("Explanation exceeds 30 words.")
+    write_csv_atomic(
+        output_path,
+        PRIMARY_OUTPUT_FIELDS,
+        (
+            {field: result[field] for field in PRIMARY_OUTPUT_FIELDS}
+            for result in result_list
+        ),
+    )
 
 
 def _review_reason_dimension(reason: str) -> tuple[str, str]:
@@ -563,19 +509,11 @@ def write_review_output(
     output_path: Path,
 ) -> None:
     """Write the privacy-safe batch review CSV atomically."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = output_path.with_name(f"{output_path.name}.tmp")
-    try:
-        with temporary_path.open("w", encoding="utf-8", newline="") as handle:
-            writer = csv.DictWriter(
-                handle,
-                fieldnames=REVIEW_OUTPUT_FIELDS,
-            )
-            writer.writeheader()
-            writer.writerows(_review_output_rows(results))
-        temporary_path.replace(output_path)
-    finally:
-        temporary_path.unlink(missing_ok=True)
+    write_csv_atomic(
+        output_path,
+        REVIEW_OUTPUT_FIELDS,
+        _review_output_rows(results),
+    )
 
 
 def _diagnostic_values(result: dict[str, object]) -> dict[str, object]:
@@ -623,8 +561,8 @@ def run_batch(
     base_url: str,
 ) -> int:
     """Process all referrals and write both batch CSV outputs."""
-    review_output_path = output_path.with_name(REVIEW_OUTPUT_NAME)
-    if output_path.resolve() == review_output_path.resolve():
+    review_output = review_output_path(output_path)
+    if output_path.resolve() == review_output.resolve():
         print("Batch and review output paths must be different.")
         return 2
 
@@ -649,7 +587,7 @@ def run_batch(
         index = None
 
     try:
-        review_output_path.unlink(missing_ok=True)
+        remove_file(review_output)
     except OSError as exc:
         print(f"Could not clear the previous review output: {exc}")
         if index is not None:
@@ -673,7 +611,7 @@ def run_batch(
         active_index.close()
     try:
         write_output(results, output_path)
-        write_review_output(results, review_output_path)
+        write_review_output(results, review_output)
     except (OSError, ValueError) as exc:
         print(f"Batch output failed: {exc}")
         return 1
@@ -1295,11 +1233,11 @@ def build_parser() -> argparse.ArgumentParser:
         )
         subparser.add_argument(
             "--model",
-            default="embeddinggemma-2:latest",
+            default=OLLAMA_MODEL,
         )
         subparser.add_argument(
             "--base-url",
-            default="http://localhost:11434",
+            default=OLLAMA_BASE_URL,
         )
 
     subparsers.choices["batch"].add_argument(

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from src.anonymizer import AnonymizationError, _load_nlp, anonymize
+from src.utils.anonymizer import AnonymizationError, _load_nlp, anonymize
 from src.challenge import (
     _explanation,
     build_parser,
@@ -84,7 +84,7 @@ class TestReferralEvaluation(unittest.TestCase):
         self.assertEqual(result["_specialty_source"], "keyword")
         self.assertIn("Especialidad por palabras clave.", result["explicacion"])
 
-    @patch("src.anonymizer._load_nlp")
+    @patch("src.utils.anonymizer._load_nlp")
     def test_ten_pii_referrals_leave_no_contact_values(self, load_nlp):
         load_nlp.return_value.return_value = SimpleNamespace(ents=[])
         referrals = load_referrals(REFERRALS)

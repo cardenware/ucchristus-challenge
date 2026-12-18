@@ -22,7 +22,13 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["src", "src.core", "src.infrastructure"]
+packages = [
+    "src",
+    "src.config",
+    "src.core",
+    "src.infrastructure",
+    "src.utils",
+]
 
 [tool.uv.sources]
 es-core-news-lg = { url = "https://github.com/explosion/spacy-models/releases/download/es_core_news_lg-3.8.0/es_core_news_lg-3.8.0-py3-none-any.whl" }

@@ -3,6 +3,15 @@
 Este prototipo procesa derivaciones médicas ficticias y propone especialidad,
 urgencia y una explicación breve. No toma la decisión clínica final.
 
+## Organización del código
+
+La configuración central del programa está en `src/config/settings.py`: rutas
+predeterminadas, modelo y URL local de Ollama, umbral KNN y campos de salida.
+
+Las operaciones relacionadas con rutas y archivos están centralizadas en
+`src/utils/folders.py`. La anonimización pública está disponible en
+`src/utils/anonymizer.py`.
+
 ## Requisitos
 
 - Windows 11.

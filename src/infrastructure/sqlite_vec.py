@@ -2,12 +2,12 @@
 
 import sqlite3
 from pathlib import Path
-from typing import Iterable
 
 import sqlite_vec
 
 from src.core.classifier import Neighbor
 from src.infrastructure.loaders import LabeledReferral
+from src.utils.folders import ensure_parent
 
 
 SCHEMA_VERSION = "4"
@@ -22,7 +22,7 @@ class ReferralVectorIndex:
 
     def __init__(self, database_path: str | Path) -> None:
         self.database_path = Path(database_path)
-        self.database_path.parent.mkdir(parents=True, exist_ok=True)
+        ensure_parent(self.database_path)
         self.connection = sqlite3.connect(self.database_path)
         self.connection.enable_load_extension(True)
         try:
