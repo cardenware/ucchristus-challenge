@@ -21,7 +21,7 @@ The 40 labeled referrals are a small basis. Evaluation must exclude the queried 
 
 Personal data must be redacted before embedding, persistence, logging, explanation, or model output. The redaction step will use the existing spaCy `es_core_news_lg` model for person, organization, and location entities, plus regular expressions for RUT, phone, and email values. The detected ranges should be replaced by safe placeholders and should be checked once more before an embedding or output is accepted. LangChain should connect only to local Ollama endpoints, such as through `OllamaEmbeddings`, and should not send redacted or original text to a remote model provider. Ollama should run locally. If redaction or the embedding service fails, the application should use the documented local rule or route unresolved cases to human review. It must mark fallback use and must not send referral text to an external service.
 
-For explanations, local Ollama runs `gemma4:12b` only to select a short, exact excerpt from the already-redacted referral. The application validates that the excerpt occurs in the source, then composes and checks the final explanation against the 30-word limit. Gemma does not classify specialty or urgency and does not make review decisions. If generation or excerpt validation fails, use a clearly marked deterministic local extraction; if anonymization fails, do not quote the original text and route the case to human review.
+For explanations, local Ollama runs the model configured in `OLLAMA_EXPLANATION_MODEL` (default `gemma4:12b`) only to select a short, exact excerpt from the already-redacted referral. The application validates that the excerpt occurs in the source, then composes and checks the final explanation against the 30-word limit. The LLM does not classify specialty or urgency and does not make review decisions. If generation or excerpt validation fails, use a clearly marked deterministic local extraction; if anonymization fails, do not quote the original text and route the case to human review.
 
 The primary CSV preserves the evaluator's fixed five-column contract. Separate diagnostics retain KNN suggestions, activated urgency rules, fallback origin, review reasons, and final proposals. The reviewer-facing sidecar is generated from current batch results without changing that primary format.
 
@@ -58,7 +58,7 @@ The lenses found no need to change the evaluator's CSV contract or urgency class
   * Redact names, RUT, phone numbers, and email addresses before processing.
   * Use spaCy for named entities and regular expressions for RUT, phone, and email values.
   * Generate embeddings through LangChain using local Ollama and `embeddinggemma-2:latest`.
-  * Use local Ollama `gemma4:12b` to select literal evidence for explanations, with code enforcing source grounding and the 30-word limit.
+  * Use the local Ollama model configured in `OLLAMA_EXPLANATION_MODEL` (default `gemma4:12b`) to select literal evidence for explanations, with code enforcing source grounding and the 30-word limit.
   * Persist and reuse a SQLite/`sqlite-vec` index built from the 40 labeled referrals.
   * Suggest one of the six allowed specialties through five-neighbor KNN.
   * Apply the local urgency guide before KNN, with human review for uncertainty or contradiction.
@@ -95,7 +95,7 @@ The lenses found no need to change the evaluator's CSV contract or urgency class
 
 * The primary deliverable is a batch `salida.csv`; the point-text query is a secondary CLI mode.
 * LangChain will be the Ollama client integration, using `OllamaEmbeddings` with `embeddinggemma-2:latest` and a local endpoint.
-* LangChain `ChatOllama` will use local `gemma4:12b` only to select an exact excerpt from anonymized text; application code composes the explanation, validates the quote, and enforces the 30-word maximum.
+* LangChain `ChatOllama` will use the locally configured `OLLAMA_EXPLANATION_MODEL` (default `gemma4:12b`) only to select an exact excerpt from anonymized text; application code composes the explanation, validates the quote, and enforces the 30-word maximum.
 * If Gemma is unavailable or returns unsupported evidence, a marked deterministic local extraction preserves the output path; a redaction failure never exposes or quotes source text.
 * The index uses exactly the 40 labeled referrals.
 * KNN uses five neighbors, but applies to specialty only.

@@ -1,7 +1,7 @@
 import json
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from httpx import ConnectError
 from ollama import ResponseError
@@ -107,6 +107,27 @@ class TestSafeOllamaExplanationProvider(unittest.TestCase):
     def test_remote_endpoint_is_rejected(self):
         with self.assertRaises(OllamaUnavailableError):
             create_explanation_provider(base_url="https://example.com")
+
+    @patch("langchain_ollama.ChatOllama")
+    def test_default_model_and_endpoint_come_from_settings(self, chat_ollama):
+        with (
+            patch(
+                "src.infrastructure.ollama.OLLAMA_EXPLANATION_MODEL",
+                "test-explanation-model",
+            ),
+            patch(
+                "src.infrastructure.ollama.OLLAMA_BASE_URL",
+                "http://127.0.0.1:11434",
+            ),
+        ):
+            create_explanation_provider()
+
+        chat_ollama.assert_called_once_with(
+            model="test-explanation-model",
+            base_url="http://127.0.0.1:11434",
+            temperature=0,
+            format="json",
+        )
 
 
 if __name__ == "__main__":

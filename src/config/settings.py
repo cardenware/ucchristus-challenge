@@ -15,6 +15,7 @@ REDACTION_CONFIG = "es_core_news_lg|regex-v2"
 URGENCY_RULE_VERSION = "urgency-v2"
 SPACY_MODEL = "es_core_news_lg"
 OLLAMA_MODEL = "embeddinggemma-2:latest"
+OLLAMA_EXPLANATION_MODEL = "gemma4:12b"
 OLLAMA_BASE_URL = "http://localhost:11434"
 SPECIALTY_KNN_THRESHOLD = 0.90
 

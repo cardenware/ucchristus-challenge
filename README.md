@@ -73,8 +73,8 @@ El proyecto utiliza `embeddinggemma-2:latest` para los embeddings:
 ollama pull embeddinggemma-2:latest
 ```
 
-También utiliza `gemma4:12b` para seleccionar una cita literal que respalde
-la explicación:
+También utiliza el modelo de explicación configurado (por defecto,
+`gemma4:12b`) para seleccionar una cita literal:
 
 ```powershell
 ollama pull gemma4:12b
@@ -86,11 +86,15 @@ Verifica que ambos modelos estén instalados:
 ollama list
 ```
 
-La salida debe incluir `embeddinggemma-2:latest` y `gemma4:12b`. Gemma recibe
-solo el texto anonimizado y elige una cita de hasta 12 palabras; el código
+La salida debe incluir `embeddinggemma-2:latest` y el modelo indicado por
+`OLLAMA_EXPLANATION_MODEL` (por defecto, `gemma4:12b`). El modelo recibe solo
+el texto anonimizado y elige una cita de hasta 12 palabras; el código
 comprueba que la cita aparezca literalmente en el texto y compone la
 explicación final, limitada a 30 palabras. Gemma no decide especialidad,
 urgencia ni revisión humana. Solo se conecta a Ollama en el equipo local.
+El modelo de explicación se configura con `OLLAMA_EXPLANATION_MODEL` en
+`src/config/settings.py`; si cambias el valor, descarga ese modelo con
+`ollama pull`. `OLLAMA_MODEL` sigue controlando los embeddings.
 
 ## Preparar el proyecto
 

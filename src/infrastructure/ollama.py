@@ -6,11 +6,12 @@ from urllib.parse import urlparse
 from httpx import HTTPError
 from ollama import ResponseError
 
-from src.config.settings import OLLAMA_BASE_URL, OLLAMA_MODEL
+from src.config.settings import (
+    OLLAMA_BASE_URL,
+    OLLAMA_EXPLANATION_MODEL,
+    OLLAMA_MODEL,
+)
 from src.core.urgency import FallbackDecision, evaluate_fallback
-
-
-DEFAULT_EXPLANATION_MODEL = "gemma4:12b"
 
 
 class EmbeddingProvider(Protocol):
@@ -145,10 +146,14 @@ def create_embeddings(
 
 
 def create_explanation_provider(
-    model: str = DEFAULT_EXPLANATION_MODEL,
-    base_url: str = "http://localhost:11434",
+    model: str | None = None,
+    base_url: str | None = None,
 ) -> ExplanationProvider:
     """Create the local-only Gemma evidence selector."""
+    if model is None:
+        model = OLLAMA_EXPLANATION_MODEL
+    if base_url is None:
+        base_url = OLLAMA_BASE_URL
     if urlparse(base_url).hostname not in {"localhost", "127.0.0.1", "::1"}:
         raise OllamaUnavailableError(
             "Explanation generation must use a local Ollama endpoint."
