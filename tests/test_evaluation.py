@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from src.config.settings import REDACTION_CONFIG, URGENCY_RULE_VERSION
 from src.utils.anonymizer import AnonymizationError, _load_nlp, anonymize
 from src.challenge import (
     _explanation,
@@ -400,6 +401,17 @@ class TestReferralEvaluation(unittest.TestCase):
                     "test-model",
                     "http://localhost:11434",
                 )
+            )
+            with ReferralVectorIndex(database) as index:
+                metadata = dict(
+                    index.connection.execute(
+                        "SELECT key, value FROM index_metadata"
+                    ).fetchall()
+                )
+            self.assertEqual(metadata["redaction_config"], REDACTION_CONFIG)
+            self.assertEqual(
+                metadata["urgency_rule_version"],
+                URGENCY_RULE_VERSION,
             )
             self.assertFalse(
                 initialize_index(

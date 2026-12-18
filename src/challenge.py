@@ -86,8 +86,8 @@ def initialize_index(
     """
     labels = load_labels(label_path)
     source_hash = _source_hash(referral_path, label_path)
-    redaction_config = "es_core_news_lg|regex-v2"
-    urgency_rule_version = "urgency-v2"
+    redaction_config = REDACTION_CONFIG
+    urgency_rule_version = URGENCY_RULE_VERSION
     provider = _embedding_provider(model, base_url)
     if provider is None:
         raise OllamaUnavailableError(
