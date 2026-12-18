@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from math import sqrt
 
+from src.config.settings import SPECIALTY_KNN_THRESHOLD
 from src.core.urgency import ALLOWED_SPECIALTIES, FallbackDecision
 
 
@@ -83,7 +84,7 @@ def cosine_similarity(left: list[float], right: list[float]) -> float:
 
 def classify_neighbors(
     neighbors: list[Neighbor],
-    threshold: float = 0.90,
+    threshold: float = SPECIALTY_KNN_THRESHOLD,
 ) -> KNNResult:
     """Rank five neighbors and require a 3-of-5 specialty majority."""
     ranked = sorted(neighbors, key=lambda neighbor: neighbor.similarity, reverse=True)[:5]
@@ -110,10 +111,6 @@ def classify_neighbors(
             "low_similarity",
         )
 
-    top_specialties = sorted(
-        (count, specialty)
-        for specialty, count in votes.items()
-    )
     majority_count = max(votes.values(), default=0)
     if majority_count < 3:
         return KNNResult(

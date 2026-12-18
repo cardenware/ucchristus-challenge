@@ -12,7 +12,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from src.anonymizer import AnonymizationError, _load_nlp, anonymize
+from src.config.settings import REDACTION_CONFIG, URGENCY_RULE_VERSION
+from src.utils.anonymizer import AnonymizationError, _load_nlp, anonymize
 from src.challenge import (
     _explanation,
     build_parser,
@@ -84,7 +85,7 @@ class TestReferralEvaluation(unittest.TestCase):
         self.assertEqual(result["_specialty_source"], "keyword")
         self.assertIn("Especialidad por palabras clave.", result["explicacion"])
 
-    @patch("src.anonymizer._load_nlp")
+    @patch("src.utils.anonymizer._load_nlp")
     def test_ten_pii_referrals_leave_no_contact_values(self, load_nlp):
         load_nlp.return_value.return_value = SimpleNamespace(ents=[])
         referrals = load_referrals(REFERRALS)
@@ -400,6 +401,17 @@ class TestReferralEvaluation(unittest.TestCase):
                     "test-model",
                     "http://localhost:11434",
                 )
+            )
+            with ReferralVectorIndex(database) as index:
+                metadata = dict(
+                    index.connection.execute(
+                        "SELECT key, value FROM index_metadata"
+                    ).fetchall()
+                )
+            self.assertEqual(metadata["redaction_config"], REDACTION_CONFIG)
+            self.assertEqual(
+                metadata["urgency_rule_version"],
+                URGENCY_RULE_VERSION,
             )
             self.assertFalse(
                 initialize_index(

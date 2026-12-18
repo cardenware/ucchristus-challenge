@@ -270,11 +270,21 @@ The CLI provides batch, point-query, index, update, and evaluation operations. R
 *   **Proposed Changes**: Load spaCy once, apply person, organization, and location entity detection, apply RUT, phone, and email regexes, replace overlapping matches deterministically with placeholders, and validate the final text again before it leaves preprocessing.
 *   **Reason**: Personal data must be removed before embeddings, logs, persistence, explanations, or output.
 
-### 4. `src/anonymizer.py` (Modify)
+### 4. `src/utils/anonymizer.py` (Modify)
 
 *   **Type / Scope**: Privacy implementation compatibility.
 *   **Proposed Changes**: Delegate to `src.core.preprocessing` or keep it as the public anonymizer wrapper. Preserve `anonymize(text) -> str`, but improve overlap handling and add explicit exception behavior for model-loading failures. Do not log original text or match values.
 *   **Reason**: Preserve the existing API used by tests and reuse the already-tested privacy entry point.
+
+### 5. Refactor de configuración y utilidades (Implementado)
+
+*   **Type / Scope**: Configuration, anonymization, and file-system structure.
+*   **Implemented Changes**:
+    *   `src/config/settings.py` centraliza rutas, modelo Ollama, URL local, umbral KNN y esquemas de salida.
+    *   `src/utils/anonymizer.py` contiene la API pública de anonimización y delega la implementación de texto a `src/core/preprocessing.py`.
+    *   `src/utils/folders.py` centraliza referencias de rutas y operaciones de lectura, creación de directorios, eliminación y escritura CSV atómica.
+    *   El módulo legado `src/anonymizer.py` se eliminó; el CLI y las pruebas importan desde `src.utils.anonymizer`.
+*   **Reason**: Reduce rutas y constantes duplicadas, separa configuración de lógica y reúne operaciones de archivos bajo una única utilidad mantenible.
 
 ### 5. `src/core/classifier.py` (Create)
 

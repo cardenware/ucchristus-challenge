@@ -4,6 +4,8 @@ from dataclasses import dataclass
 import csv
 from pathlib import Path
 
+from src.utils.folders import open_csv
+
 
 ALLOWED_SPECIALTIES = (
     "Cardiología",
@@ -42,7 +44,7 @@ class LabeledReferral:
 
 def load_referrals(path: str | Path) -> tuple[Referral, ...]:
     """Load the referral CSV and validate required fields."""
-    with Path(path).open("r", encoding="utf-8", newline="") as handle:
+    with open_csv(path, "r") as handle:
         reader = csv.DictReader(handle)
         required = {"derivacion_id", "texto", "edad_rango"}
         if reader.fieldnames is None or not required.issubset(reader.fieldnames):
@@ -68,7 +70,7 @@ def load_referrals(path: str | Path) -> tuple[Referral, ...]:
 
 def load_labels(path: str | Path) -> dict[str, LabeledReferral]:
     """Load and validate the 40 labeled referrals."""
-    with Path(path).open("r", encoding="utf-8", newline="") as handle:
+    with open_csv(path, "r") as handle:
         reader = csv.DictReader(handle)
         required = {"derivacion_id", "especialidad", "urgencia", "senal_de_alarma"}
         if reader.fieldnames is None or not required.issubset(reader.fieldnames):
