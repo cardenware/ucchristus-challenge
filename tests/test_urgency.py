@@ -105,3 +105,17 @@ class TestFallback(unittest.TestCase):
         )
 
         self.assertEqual(specialty, "Otra")
+
+    def test_bocio_is_other_before_gastroenterology_keyword(self):
+        specialty = fallback_specialty(
+            "Bocio que creció con dificultad leve para tragar; derivar a endocrinología."
+        )
+
+        self.assertEqual(specialty, "Otra")
+
+    def test_negated_bocio_does_not_force_other_specialty(self):
+        specialty = fallback_specialty(
+            "Se descarta bocio; dificultad leve para tragar."
+        )
+
+        self.assertEqual(specialty, "Gastroenterología")

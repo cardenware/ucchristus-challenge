@@ -186,7 +186,7 @@ de la guía. La medición registrada con `embeddinggemma-2:latest` fue:
 
 | Métrica (40 casos) | KNN + guía | Regla simple | Híbrido |
 |---|---:|---:|---:|
-| Especialidad exacta | 57,5 % (23/40) | 57,5 % (23/40) | 75 % (30/40) |
+| Especialidad exacta | 57,5 % (23/40) | 60 % (24/40) | 77,5 % (31/40) |
 | Urgencia exacta | 20 % (8/40) | 30 % (12/40) | 30 % (12/40) |
 | Urgentes clasificados como Regular | 0/8 | 0/8 | 0/8 |
 | Casos marcados para revisión humana | 38/40 | 33/40 | 33/40 |

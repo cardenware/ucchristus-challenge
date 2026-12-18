@@ -24,6 +24,9 @@ NEGATION_MARKERS = (
     "no presenta",
     "descartado",
     "descartar",
+    "se descarta",
+    "se descartó",
+    "descarta",
 )
 
 SPECIALTY_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -362,36 +365,42 @@ def combine_guide_and_semantic(
 
 def fallback_specialty(text: str) -> str:
     """Map redacted text to one specialty using deterministic keywords."""
-    matches: list[str] = []
     lowered = text.lower()
+
+    def has_positive_match(keyword: str) -> bool:
+        for match in re.finditer(re.escape(keyword), lowered):
+            if not _is_negated(lowered, match.start(), match.end()):
+                return True
+        return False
+
+    explicit_otra = (
+        "bocio",
+        "tiroides",
+        "tiroideo",
+        "endocrino",
+        "endocrinología",
+        "otra especialidad",
+        "inmunología",
+        "otorrino",
+    )
+
+    if any(has_positive_match(keyword) for keyword in explicit_otra):
+        return "Otra"
+
+    matches: set[str] = set()
+
     for specialty, keywords in SPECIALTY_KEYWORDS.items():
-        if any(keyword in lowered for keyword in keywords):
-            matched = any(
-                keyword in lowered
-                and not _is_negated(
-                    lowered,
-                    *next(
-                        ((match.start(), match.end())
-                         for match in re.finditer(re.escape(keyword), lowered)),
-                        (0, 0),
-                    ),
-                )
-                for keyword in keywords
-            )
-            if matched:
-                matches.append(specialty)
+        if any(has_positive_match(keyword) for keyword in keywords):
+            matches.add(specialty)
 
     if len(matches) == 1:
-        return matches[0]
+        return next(iter(matches))
 
     if len(matches) > 1:
         return "Revisión humana"
 
-    if "otra especialidad" in lowered or "inmunología" in lowered or "otorrino" in lowered:
-        return "Otra"
-
     if any(
-        phrase in lowered
+        has_positive_match(phrase)
         for phrase in (
             "control de rutina",
             "control anual",
