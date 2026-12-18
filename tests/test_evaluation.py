@@ -27,6 +27,7 @@ from src.challenge import (
 from src.core.classifier import Neighbor
 from src.core.urgency import evaluate_fallback
 from src.infrastructure.loaders import load_labels, load_referrals
+from src.infrastructure.ollama import ExplanationGenerationError
 from src.infrastructure.sqlite_vec import ReferralVectorIndex
 from src.core.preprocessing import PATTERNS
 
@@ -58,6 +59,70 @@ class TestReferralEvaluation(unittest.TestCase):
         self.assertIn("Psoriasis extensa", explanation)
         self.assertIn("Respaldo local.", explanation)
         self.assertLessEqual(len(explanation.split()), 30)
+
+    def test_gemma_evidence_is_included_and_word_limit_is_enforced(self):
+        explanation_provider = Mock()
+        explanation_provider.select_evidence.return_value = (
+            "Psoriasis extensa sin respuesta al tratamiento"
+        )
+
+        explanation = _explanation(
+            "Psoriasis extensa sin respuesta al tratamiento tópico.",
+            "Dermatología",
+            "Preferente",
+            explanation_provider=explanation_provider,
+        )
+
+        self.assertIn("Gemma 4 cita:", explanation)
+        self.assertIn(
+            "Psoriasis extensa sin respuesta al tratamiento",
+            explanation,
+        )
+        self.assertLessEqual(len(explanation.split()), 30)
+
+    def test_invalid_gemma_evidence_uses_marked_local_extraction(self):
+        explanation_provider = Mock(
+            select_evidence=Mock(
+                side_effect=ExplanationGenerationError("invalid evidence")
+            )
+        )
+
+        explanation = _explanation(
+            "Psoriasis extensa sin respuesta al tratamiento tópico.",
+            "Dermatología",
+            "Preferente",
+            explanation_provider=explanation_provider,
+        )
+
+        self.assertIn("Evidencia local:", explanation)
+        self.assertIn("Psoriasis extensa", explanation)
+        self.assertLessEqual(len(explanation.split()), 30)
+
+    @patch("src.challenge.anonymize")
+    def test_gemma_receives_only_redacted_text(self, anonymize_mock):
+        redacted_text = "Dolor torácico persistente desde ayer."
+        anonymize_mock.return_value = redacted_text
+        explanation_provider = Mock(
+            select_evidence=Mock(
+                return_value="Dolor torácico persistente"
+            )
+        )
+
+        result = process_referral(
+            "DER-QUERY",
+            "PII original",
+            {},
+            None,
+            None,
+            explanation_provider,
+        )
+
+        anonymize_mock.assert_called_once_with("PII original")
+        self.assertEqual(
+            explanation_provider.select_evidence.call_args.args[0],
+            redacted_text,
+        )
+        self.assertEqual(result["_explanation_source"], "gemma4:12b")
 
     def test_resolved_keyword_source_is_marked_in_explanation(self):
         provider = Mock()
@@ -126,7 +191,12 @@ class TestReferralEvaluation(unittest.TestCase):
             self.assertNotEqual(fallback.urgency, "Regular")
 
     @patch("src.challenge._embedding_provider")
-    def test_batch_fallback_writes_one_row_per_referral(self, embedding_provider):
+    @patch("src.challenge._explanation_provider", return_value=None)
+    def test_batch_fallback_writes_one_row_per_referral(
+        self,
+        _explanation_provider,
+        embedding_provider,
+    ):
         embedding_provider.return_value = None
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "salida.csv"
@@ -149,6 +219,12 @@ class TestReferralEvaluation(unittest.TestCase):
                     row["explicacion"].startswith("Respaldo local.")
                     for row in rows
                 )
+            )
+            self.assertTrue(
+                all(len(row["explicacion"].split()) <= 30 for row in rows)
+            )
+            self.assertTrue(
+                all("Evidencia local:" in row["explicacion"] for row in rows)
             )
             self.assertEqual(
                 list(rows[0]),
@@ -352,8 +428,10 @@ class TestReferralEvaluation(unittest.TestCase):
         side_effect=OSError("disk full"),
     )
     @patch("src.challenge._embedding_provider")
+    @patch("src.challenge._explanation_provider", return_value=None)
     def test_batch_reports_review_output_write_failure(
         self,
+        _explanation_provider,
         embedding_provider,
         _write_review_output_mock,
     ):
@@ -447,10 +525,18 @@ class TestReferralEvaluation(unittest.TestCase):
             self.assertEqual(provider.embed_documents.call_count, 3)
 
     @patch("src.challenge._embedding_provider")
+    @patch("src.challenge._explanation_provider", return_value=None)
     def test_pii_is_redacted_before_embedding_output_and_storage(
         self,
+        explanation_provider,
         embedding_provider,
     ):
+        selector = Mock(
+            side_effect=lambda text: " ".join(text.split()[:8])
+        )
+        explanation_provider.return_value = SimpleNamespace(
+            select_evidence=selector
+        )
         provider = SimpleNamespace(
             embed_documents=Mock(
                 side_effect=lambda texts: [[1.0, 0.0] for _ in texts]
@@ -516,6 +602,13 @@ class TestReferralEvaluation(unittest.TestCase):
                 output_by_id = {
                     row["derivacion_id"]: row for row in csv.DictReader(handle)
                 }
+            self.assertEqual(selector.call_count, len(referrals))
+            self.assertTrue(
+                all(
+                    "Gemma 4 cita:" in row["explicacion"]
+                    for row in output_by_id.values()
+                )
+            )
             for referral_id, values in pii_by_id.items():
                 for value in values:
                     self.assertNotIn(value, query_by_id[referral_id])
@@ -533,6 +626,9 @@ class TestReferralEvaluation(unittest.TestCase):
                     for match in re.finditer(pattern, referral.text)
                 )
             }
+            for call in selector.call_args_list:
+                for value in contact_values:
+                    self.assertNotIn(value, call.args[0])
             persisted = output.read_text(encoding="utf-8")
             persisted += output.with_name(
                 "revision_revisores.csv"
@@ -545,7 +641,12 @@ class TestReferralEvaluation(unittest.TestCase):
                 self.assertNotIn(value, persisted)
 
     @patch("src.challenge._embedding_provider")
-    def test_query_marks_fallback_in_its_response(self, embedding_provider):
+    @patch("src.challenge._explanation_provider", return_value=None)
+    def test_query_marks_fallback_in_its_response(
+        self,
+        _explanation_provider,
+        embedding_provider,
+    ):
         embedding_provider.return_value = None
         with tempfile.TemporaryDirectory() as directory:
             output = io.StringIO()
@@ -571,6 +672,7 @@ class TestReferralEvaluation(unittest.TestCase):
         self.assertEqual(result["fuente_especialidad"], "fallback")
         self.assertEqual(source, "fallback")
         self.assertIn("Respaldo local.", result["explicacion"])
+        self.assertEqual(result["fuente_explicacion"], "extraccion_local")
         self.assertIn("requiere_revision", result)
         self.assertIn("requiere_revision_especialidad", result)
         self.assertIn("requiere_revision_urgencia", result)
@@ -579,10 +681,42 @@ class TestReferralEvaluation(unittest.TestCase):
         self.assertFalse(result["requiere_revision_especialidad"])
         self.assertFalse(result["requiere_revision_urgencia"])
 
+    @patch("src.challenge._embedding_provider", return_value=None)
+    @patch("src.challenge._explanation_provider")
+    def test_query_uses_gemma_evidence_in_its_response(
+        self,
+        explanation_provider,
+        _embedding_provider,
+    ):
+        selector = Mock(return_value="Dolor torácico persistente")
+        explanation_provider.return_value = SimpleNamespace(
+            select_evidence=selector
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            output = io.StringIO()
+            database = Path(directory) / "derivaciones.sqlite"
+            with redirect_stdout(output):
+                run_query(
+                    "Dolor torácico persistente desde ayer.",
+                    "DER-QUERY",
+                    REFERRALS,
+                    LABELS,
+                    database,
+                    "embeddinggemma-2:latest",
+                    "http://localhost:11434",
+                )
+
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["fuente_explicacion"], "gemma4:12b")
+        self.assertIn("Dolor torácico persistente", result["explicacion"])
+        self.assertLessEqual(len(result["explicacion"].split()), 30)
+
     @patch("src.challenge.anonymize", side_effect=AnonymizationError("failed"))
     @patch("src.challenge._embedding_provider", return_value=None)
+    @patch("src.challenge._explanation_provider", return_value=None)
     def test_anonymization_failure_is_recorded_as_other_review(
         self,
+        _explanation_provider,
         _embedding_provider,
         _anonymize,
     ):
@@ -610,6 +744,7 @@ class TestReferralEvaluation(unittest.TestCase):
                 ).fetchone()
 
         self.assertTrue(result["requiere_revision"])
+        self.assertEqual(result["fuente_explicacion"], "unavailable")
         self.assertEqual(flags, (1, 0, 0, 1))
 
     @patch("src.challenge._embedding_provider")

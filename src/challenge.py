@@ -37,8 +37,11 @@ from src.core.urgency import (
 )
 from src.infrastructure.loaders import load_labels, load_referrals
 from src.infrastructure.ollama import (
+    ExplanationGenerationError,
+    ExplanationProvider,
     OllamaUnavailableError,
     create_embeddings,
+    create_explanation_provider,
     ollama_fallback,
 )
 from src.infrastructure.sqlite_vec import ReferralVectorIndex, VectorIndexError
@@ -57,6 +60,13 @@ def _source_hash(referral_path: Path, label_path: Path) -> str:
 def _embedding_provider(model: str, base_url: str):
     try:
         return create_embeddings(model=model, base_url=base_url)
+    except OllamaUnavailableError:
+        return None
+
+
+def _explanation_provider(base_url: str) -> ExplanationProvider | None:
+    try:
+        return create_explanation_provider(base_url=base_url)
     except OllamaUnavailableError:
         return None
 
@@ -128,14 +138,10 @@ def initialize_index(
     return True
 
 
-def _explanation(
+def _local_explanation_evidence(
     redacted_text: str,
     specialty: str,
-    urgency: str,
-    fallback: bool = False,
-    specialty_source: str = "knn",
 ) -> str:
-    """Create a short explanation quoting a relevant redacted detail."""
     clauses = [
         clause.strip()
         for clause in re.split(r"[.;\n]+", redacted_text)
@@ -177,21 +183,81 @@ def _explanation(
                     for phrase in boilerplate
                 )
             ),
-            "texto sin datos relevantes",
+            clauses[0] if clauses else "",
         )
-    cited = " ".join(evidence.split()[:12]).strip(" ,.;:")
-    if not cited:
-        cited = "texto sin datos relevantes"
+    return " ".join(evidence.split()[:12]).strip(" ,.;:")
+
+
+def _build_explanation(
+    redacted_text: str,
+    specialty: str,
+    urgency: str,
+    fallback: bool = False,
+    specialty_source: str = "knn",
+    explanation_provider: ExplanationProvider | None = None,
+) -> tuple[str, str]:
+    """Build a bounded explanation using a verifiable excerpt."""
+    evidence = _local_explanation_evidence(redacted_text, specialty)
+    if not evidence:
+        raise ValueError("Cannot explain a referral without source evidence.")
+
+    evidence_source = "extraccion_local"
+    if explanation_provider is not None:
+        try:
+            selected = explanation_provider.select_evidence(redacted_text)
+            normalized = (
+                " ".join(selected.split())
+                if isinstance(selected, str)
+                else ""
+            )
+            if (
+                normalized
+                and normalized in redacted_text
+                and len(normalized.split()) <= 12
+            ):
+                evidence = normalized.strip(" ,.;:")
+                evidence_source = "gemma4:12b"
+        except ExplanationGenerationError:
+            pass
+
     fallback_note = "Respaldo local. " if fallback else ""
     source_note = (
         "Especialidad por palabras clave. "
         if specialty_source == "keyword"
         else ""
     )
-    return (
-        f"{fallback_note}{source_note}Texto: {cited}. "
+    evidence_note = (
+        "Gemma 4 cita: "
+        if evidence_source == "gemma4:12b"
+        else "Evidencia local: "
+    )
+    explanation = (
+        f"{fallback_note}{source_note}{evidence_note}{evidence}. "
         f"Propuesta {specialty}, prioridad {urgency}."
-    )[:300]
+    )
+    if len(explanation.split()) > 30:
+        raise ValueError("Explanation exceeds 30 words.")
+    return explanation, evidence_source
+
+
+def _explanation(
+    redacted_text: str,
+    specialty: str,
+    urgency: str,
+    fallback: bool = False,
+    specialty_source: str = "knn",
+    explanation_provider: ExplanationProvider | None = None,
+) -> str:
+    """Create a short explanation quoting a relevant redacted detail."""
+    explanation, _ = _build_explanation(
+        redacted_text,
+        specialty,
+        urgency,
+        fallback,
+        specialty_source,
+        explanation_provider,
+    )
+    return explanation
 
 
 def _fallback_review_reason(fallback: FallbackDecision) -> str | None:
@@ -209,6 +275,7 @@ def process_referral(
     labels: dict[str, object],
     index: ReferralVectorIndex | None,
     provider,
+    explanation_provider: ExplanationProvider | None = None,
 ) -> dict[str, object]:
     """Process one referral through redaction, KNN, guide, and fallback."""
     try:
@@ -228,6 +295,7 @@ def process_referral(
             "_specialty_requires_review": False,
             "_urgency_requires_review": False,
             "_other_requires_review": True,
+            "_explanation_source": "unavailable",
             "_guide_rule_ids": (),
             "_negated_signals": (),
             "_neighbor_ids": (),
@@ -270,20 +338,23 @@ def process_referral(
             review_reason = _fallback_review_reason(fallback)
             if fallback.requires_review and final_urgency != "Urgente":
                 final_urgency = "Revisión humana"
+            explanation, explanation_source = _build_explanation(
+                redacted,
+                final_specialty,
+                final_urgency,
+                fallback=True,
+                specialty_source=specialty_source,
+                explanation_provider=explanation_provider,
+            )
             return {
                 "derivacion_id": referral_id,
                 "especialidad": final_specialty,
                 "urgencia": final_urgency,
-                "explicacion": _explanation(
-                    redacted,
-                    final_specialty,
-                    final_urgency,
-                    fallback=True,
-                    specialty_source=specialty_source,
-                ),
+                "explicacion": explanation,
                 "confianza": 0.0,
                 "_knn_specialty": final_specialty,
                 "_specialty_source": specialty_source,
+                "_explanation_source": explanation_source,
                 "_fallback": True,
                 "_review_reason": review_reason,
                 "_requires_review": fallback.requires_review,
@@ -317,20 +388,23 @@ def process_referral(
         final_urgency = fallback.urgency
         if fallback.requires_review and final_urgency != "Urgente":
             final_urgency = "Revisión humana"
+        explanation, explanation_source = _build_explanation(
+            redacted,
+            final_specialty,
+            final_urgency,
+            fallback=True,
+            specialty_source=specialty_source,
+            explanation_provider=explanation_provider,
+        )
         return {
             "derivacion_id": referral_id,
             "especialidad": final_specialty,
             "urgencia": final_urgency,
-            "explicacion": _explanation(
-                redacted,
-                final_specialty,
-                final_urgency,
-                fallback=True,
-                specialty_source=specialty_source,
-            ),
+            "explicacion": explanation,
             "confianza": 0.0,
             "_knn_specialty": final_specialty,
             "_specialty_source": specialty_source,
+            "_explanation_source": explanation_source,
             "_fallback": True,
             "_review_reason": _fallback_review_reason(fallback),
             "_requires_review": fallback.requires_review,
@@ -362,19 +436,22 @@ def process_referral(
     if requires_review and final_urgency not in {"Urgente", "Revisión humana"}:
         final_urgency = "Revisión humana"
 
+    explanation, explanation_source = _build_explanation(
+        redacted,
+        final_specialty,
+        final_urgency,
+        specialty_source=specialty_source,
+        explanation_provider=explanation_provider,
+    )
     return {
         "derivacion_id": referral_id,
         "especialidad": final_specialty,
         "urgencia": final_urgency,
-        "explicacion": _explanation(
-            redacted,
-            final_specialty,
-            final_urgency,
-            specialty_source=specialty_source,
-        ),
+        "explicacion": explanation,
         "confianza": top_similarity,
         "_knn_specialty": knn_specialty,
         "_specialty_source": specialty_source,
+        "_explanation_source": explanation_source,
         "_fallback": False,
         "_review_reason": review_reason,
         "_requires_review": requires_review,
@@ -569,6 +646,7 @@ def run_batch(
     referrals = load_referrals(referral_path)
     labels = load_labels(label_path)
     provider = _embedding_provider(model, base_url)
+    explanation_provider = _explanation_provider(base_url)
     if provider is not None:
         try:
             initialize_index(
@@ -603,6 +681,7 @@ def run_batch(
             labels,
             active_index,
             provider,
+            explanation_provider,
         )
         results.append(result)
         if active_index is not None:
@@ -630,6 +709,7 @@ def run_query(
     """Process one terminal referral and print a JSON result."""
     labels = load_labels(label_path)
     provider = _embedding_provider(model, base_url)
+    explanation_provider = _explanation_provider(base_url)
     if provider is not None:
         try:
             initialize_index(
@@ -651,6 +731,7 @@ def run_query(
         labels,
         index,
         provider,
+        explanation_provider,
     )
     print(
         json.dumps(
@@ -662,6 +743,7 @@ def run_query(
                 "confianza": result["confianza"],
                 "mecanismo_respaldo": result["_fallback"],
                 "fuente_especialidad": result["_specialty_source"],
+                "fuente_explicacion": result["_explanation_source"],
                 "requiere_revision": result["_requires_review"],
                 "requiere_revision_especialidad": result[
                     "_specialty_requires_review"

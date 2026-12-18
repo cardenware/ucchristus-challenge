@@ -65,26 +65,32 @@ ollama --version
 Ollama debe quedar disponible localmente en
 `http://localhost:11434`.
 
-## Descargar el modelo de embeddings
+## Descargar los modelos locales
 
-El proyecto utiliza el modelo `embeddinggemma-2:latest` para generar los
-vectores:
+El proyecto utiliza `embeddinggemma-2:latest` para los embeddings:
 
 ```powershell
 ollama pull embeddinggemma-2:latest
 ```
 
-Verifica que esté instalado:
+También utiliza `gemma4:12b` para seleccionar una cita literal que respalde
+la explicación:
+
+```powershell
+ollama pull gemma4:12b
+```
+
+Verifica que ambos modelos estén instalados:
 
 ```powershell
 ollama list
 ```
 
-La salida debe incluir `embeddinggemma-2:latest`.
-
-El modelo `gemma4:12b` no participa en la clasificación ni en la generación
-de embeddings. Puede existir en el equipo, pero no es necesario para ejecutar
-este proyecto.
+La salida debe incluir `embeddinggemma-2:latest` y `gemma4:12b`. Gemma recibe
+solo el texto anonimizado y elige una cita de hasta 12 palabras; el código
+comprueba que la cita aparezca literalmente en el texto y compone la
+explicación final, limitada a 30 palabras. Gemma no decide especialidad,
+urgencia ni revisión humana. Solo se conecta a Ollama en el equipo local.
 
 ## Preparar el proyecto
 
@@ -150,6 +156,11 @@ determinística local y registra el uso de respaldo en las tablas de diagnóstic
 SQLite. En el CSV, la explicación comienza con `Respaldo local.` cuando se usó
 esa ruta.
 
+Si Gemma no está disponible o devuelve una cita no verificable, la explicación
+usa una extracción local determinística y queda marcada con `Evidencia local:`.
+Esto no cambia la clasificación. Si la anonimización falla, el sistema omite
+la cita y solicita revisión humana para no exponer el texto original.
+
 ## Consultar una derivación
 
 Consulta una sola derivación desde el texto entregado por argumento:
@@ -167,8 +178,9 @@ uv run derivaciones query
 El resultado se muestra como JSON en la terminal.
 El JSON indica si se usó el respaldo, si se requiere revisión global y si la
 revisión corresponde a especialidad, urgencia u otro motivo, como un fallo de
-anonimización. SQLite guarda esas marcas en `diagnostics`; `requires_review`
-es la unión de las tres.
+anonimización. `fuente_explicacion` distingue `gemma4:12b`, `extraccion_local`
+o `unavailable`. SQLite guarda las marcas de revisión en `diagnostics`;
+`requires_review` es la unión de las tres.
 
 ## Evaluar el componente
 
