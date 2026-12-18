@@ -12,7 +12,7 @@ from src.config.settings import (
     DEFAULT_OUTPUT,
     DEFAULT_REFERRALS,
     OLLAMA_BASE_URL,
-    OLLAMA_MODEL,
+    OLLAMA_EMBEDDING_MODEL,
     PRIMARY_OUTPUT_FIELDS,
     REDACTION_CONFIG,
     REVIEW_OUTPUT_FIELDS,
@@ -1315,7 +1315,7 @@ def build_parser() -> argparse.ArgumentParser:
         )
         subparser.add_argument(
             "--model",
-            default=OLLAMA_MODEL,
+            default=OLLAMA_EMBEDDING_MODEL,
         )
         subparser.add_argument(
             "--base-url",

@@ -9,7 +9,7 @@ from ollama import ResponseError
 from src.config.settings import (
     OLLAMA_BASE_URL,
     OLLAMA_EXPLANATION_MODEL,
-    OLLAMA_MODEL,
+    OLLAMA_EMBEDDING_MODEL,
 )
 from src.core.urgency import FallbackDecision, evaluate_fallback
 
@@ -125,7 +125,7 @@ class _SafeOllamaExplanationProvider:
 
 
 def create_embeddings(
-    model: str = OLLAMA_MODEL,
+    model: str = OLLAMA_EMBEDDING_MODEL,
     base_url: str = OLLAMA_BASE_URL,
 ) -> EmbeddingProvider:
     try:

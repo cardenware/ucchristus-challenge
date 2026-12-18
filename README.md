@@ -94,7 +94,7 @@ explicación final, limitada a 30 palabras. Gemma no decide especialidad,
 urgencia ni revisión humana. Solo se conecta a Ollama en el equipo local.
 El modelo de explicación se configura con `OLLAMA_EXPLANATION_MODEL` en
 `src/config/settings.py`; si cambias el valor, descarga ese modelo con
-`ollama pull`. `OLLAMA_MODEL` sigue controlando los embeddings.
+`ollama pull`. `OLLAMA_EMBEDDING_MODEL` sigue controlando los embeddings.
 
 ## Preparar el proyecto
 
