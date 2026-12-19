@@ -3,15 +3,7 @@
 from dataclasses import dataclass
 import re
 
-
-ALLOWED_SPECIALTIES = (
-    "Cardiología",
-    "Traumatología",
-    "Dermatología",
-    "Gastroenterología",
-    "Salud mental",
-    "Otra",
-)
+from src.core.entities import ALLOWED_SPECIALTIES
 
 NEGATION_MARKERS = (
     "sin",

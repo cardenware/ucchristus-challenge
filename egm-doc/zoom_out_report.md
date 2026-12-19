@@ -2,7 +2,7 @@
 
 ## Scope
 
-Full review of `context/design.md` against `concepts_brief.md`, project requirements, urgency rules, privacy requirements, and the existing source layout.
+Full review of `context/design.md` against `egm-doc/concepts_brief.md`, project requirements, urgency rules, privacy requirements, and the existing source layout.
 
 ## Findings
 

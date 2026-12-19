@@ -1,45 +1,19 @@
 """CSV loaders for referrals and labeled references."""
 
-from dataclasses import dataclass
 import csv
 from pathlib import Path
 
-from src.utils.folders import open_csv
-
-
-ALLOWED_SPECIALTIES = (
-    "Cardiología",
-    "Traumatología",
-    "Dermatología",
-    "Gastroenterología",
-    "Salud mental",
-    "Otra",
+from src.core.entities import (
+    ALLOWED_SPECIALTIES,
+    ALLOWED_URGENCIES,
+    LabeledReferral,
+    Referral,
 )
-
-ALLOWED_URGENCIES = ("Urgente", "Preferente", "Regular")
+from src.utils.folders import open_csv
 
 
 class DataLoadError(ValueError):
     """Raised when challenge CSV data is malformed."""
-
-
-@dataclass(frozen=True, slots=True)
-class Referral:
-    """One referral input record."""
-
-    derivacion_id: str
-    text: str
-    age_range: str
-
-
-@dataclass(frozen=True, slots=True)
-class LabeledReferral:
-    """One labeled referral reference."""
-
-    derivacion_id: str
-    specialty: str
-    urgency: str
-    alarm: bool
 
 
 def load_referrals(path: str | Path) -> tuple[Referral, ...]:

@@ -1,20 +1,9 @@
-"""Local Ollama embedding integration and deterministic fallback."""
-from typing import Protocol
+"""Local Ollama embedding adapter."""
 
 from httpx import HTTPError
 
+from src.application.ports import EmbeddingProvider
 from src.config.settings import OLLAMA_BASE_URL, OLLAMA_MODEL
-from src.core.urgency import FallbackDecision, evaluate_fallback
-
-
-class EmbeddingProvider(Protocol):
-    """Small embedding interface used by the classifier."""
-
-    def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        """Embed one or more texts."""
-
-    def embed_query(self, text: str) -> list[float]:
-        """Embed one text query."""
 
 
 class _SafeOllamaEmbeddings:
@@ -63,8 +52,3 @@ def create_embeddings(
         raise OllamaUnavailableError(
             "Local Ollama embeddings could not be initialized."
         ) from exc
-
-
-def ollama_fallback(redacted_text: str) -> FallbackDecision:
-    """Apply the deterministic fallback after an Ollama embedding failure."""
-    return evaluate_fallback(redacted_text)

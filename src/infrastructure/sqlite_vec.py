@@ -1,12 +1,13 @@
 """Versioned SQLite/sqlite-vec storage for labeled referral embeddings."""
 
 import sqlite3
+from collections.abc import Mapping
 from pathlib import Path
 
 import sqlite_vec
 
-from src.core.classifier import Neighbor
-from src.infrastructure.loaders import LabeledReferral
+from src.application.ports import ReferralIndex
+from src.core.entities import LabeledReferral, Neighbor
 from src.utils.folders import ensure_parent
 
 
@@ -17,7 +18,7 @@ class VectorIndexError(RuntimeError):
     """Raised when the SQLite vector index cannot be used safely."""
 
 
-class ReferralVectorIndex:
+class ReferralVectorIndex(ReferralIndex):
     """One versioned SQLite store for vectors and privacy-safe diagnostics."""
 
     def __init__(self, database_path: str | Path) -> None:
@@ -302,7 +303,7 @@ class ReferralVectorIndex:
 
     def write_diagnostic(
         self,
-        values: dict[str, object],
+        values: Mapping[str, object],
     ) -> None:
         """Write one privacy-safe result diagnostic."""
         self.connection.execute(

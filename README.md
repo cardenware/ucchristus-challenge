@@ -5,12 +5,25 @@ urgencia y una explicación breve. No toma la decisión clínica final.
 
 ## Organización del código
 
+El proyecto usa un monolito modular con arquitectura hexagonal:
+
+- `src/core/` contiene entidades y reglas de negocio sin dependencias de
+  Ollama, SQLite ni CSV.
+- `src/application/` define los puertos que necesita el caso de uso, como
+  embeddings e índice vectorial.
+- `src/infrastructure/` contiene adaptadores concretos para CSV, Ollama y
+  SQLite/sqlite-vec.
+- `src/challenge.py` ensambla los adaptadores y expone la CLI.
+
 La configuración central del programa está en `src/config/settings.py`: rutas
 predeterminadas, modelo y URL local de Ollama, umbral KNN y campos de salida.
 
 Las operaciones relacionadas con rutas y archivos están centralizadas en
 `src/utils/folders.py`. La anonimización pública está disponible en
 `src/utils/anonymizer.py`.
+
+La documentación y los artefactos del proceso EGM están aislados en
+`egm-doc/` y no forman parte del runtime de la aplicación.
 
 ## Requisitos
 
@@ -250,8 +263,6 @@ como Regular. La falta de coincidencia con la guía es la causa principal de la
 revisión de urgencia.
 
 El análisis caso a caso de reglas aplicadas, desacuerdos y banderas de revisión
-está en `notebooks/review-audit.ipynb`. El notebook no muestra textos libres;
-solo usa las 40 derivaciones etiquetadas y las funciones de evaluación del CLI.
 
 Tres errores de especialidad de KNN observados:
 

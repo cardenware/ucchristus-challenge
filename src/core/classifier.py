@@ -1,9 +1,9 @@
 """Five-neighbor cosine specialty classifier."""
 
-from dataclasses import dataclass
 from math import sqrt
 
 from src.config.settings import SPECIALTY_KNN_THRESHOLD
+from src.core.entities import Neighbor
 from src.core.urgency import ALLOWED_SPECIALTIES, FallbackDecision, fallback_specialty
 
 ADDITIONAL_SPECIALTY_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -12,16 +12,6 @@ ADDITIONAL_SPECIALTY_KEYWORDS: dict[str, tuple[str, ...]] = {
     "Salud mental": ("crisis de angustia", "ánimo bajo", "animo bajo"),
     "Otra": ("oftalmolog", "miopía", "miopia"),
 }
-
-
-@dataclass(frozen=True, slots=True)
-class Neighbor:
-    """One labeled vector and its cosine similarity."""
-
-    referral_id: str
-    specialty: str
-    urgency: str
-    similarity: float
 
 
 @dataclass(frozen=True, slots=True)

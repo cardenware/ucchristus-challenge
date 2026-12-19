@@ -15,7 +15,7 @@ Fecha: 2026-12-16
 - La urgencia sigue las reglas de la guía; la especialidad híbrida no altera esa lógica.
 - La fuente de especialidad, las banderas de revisión y sus motivos se exponen en JSON de `query` y en diagnósticos SQLite.
 - `run_evaluation` compara KNN, regla simple e híbrido en leave-one-out sobre las 40 derivaciones etiquetadas.
-- El notebook `notebooks/review-audit.ipynb` contiene el análisis de casos y grafica con Matplotlib las matrices de urgencia, especialidad KNN y especialidad híbrida.
+- El notebook `egm-doc/review-audit.ipynb` contiene el análisis de casos y grafica con Matplotlib las matrices de urgencia, especialidad KNN y especialidad híbrida.
 - El README documenta resultados, limitaciones y el criterio de término ligado a CA1–CA5 de `context/instructions.md`.
 
 ## Verificaciones registradas

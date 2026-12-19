@@ -27,6 +27,7 @@ from src.utils.folders import (
     write_csv_atomic,
 )
 from src.core.classifier import classify_neighbors, select_specialty_proposal
+from src.application.ports import EmbeddingProvider, ReferralIndex
 from src.core.urgency import (
     ALLOWED_SPECIALTIES,
     FallbackDecision,
@@ -39,7 +40,6 @@ from src.infrastructure.loaders import load_labels, load_referrals
 from src.infrastructure.ollama import (
     OllamaUnavailableError,
     create_embeddings,
-    ollama_fallback,
 )
 from src.infrastructure.sqlite_vec import ReferralVectorIndex, VectorIndexError
 
@@ -207,8 +207,8 @@ def process_referral(
     referral_id: str,
     text: str,
     labels: dict[str, object],
-    index: ReferralVectorIndex | None,
-    provider,
+    index: ReferralIndex | None,
+    provider: EmbeddingProvider | None,
 ) -> dict[str, object]:
     """Process one referral through redaction, KNN, guide, and fallback."""
     try:
@@ -258,7 +258,7 @@ def process_referral(
             neighbor_ids = knn_result.neighbor_ids
             specialty_votes = knn_result.specialty_votes
         else:
-            fallback = ollama_fallback(redacted)
+            fallback = evaluate_fallback(redacted)
             final_specialty = (
                 fallback.specialty
                 if fallback.specialty in ALLOWED_SPECIALTIES
@@ -306,7 +306,7 @@ def process_referral(
         ConnectionError,
         ValueError,
     ):
-        fallback = ollama_fallback(redacted)
+        fallback = evaluate_fallback(redacted)
         final_specialty = (
             fallback.specialty
             if fallback.specialty in ALLOWED_SPECIALTIES
