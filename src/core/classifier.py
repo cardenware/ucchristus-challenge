@@ -1,5 +1,6 @@
 """Five-neighbor cosine specialty classifier."""
 
+from dataclasses import dataclass
 from math import sqrt
 
 from src.config.settings import SPECIALTY_KNN_THRESHOLD
