@@ -207,46 +207,15 @@ dimensión sí pueden solaparse. La exactitud "sin revisión" considera solo los
 casos en que ninguna dimensión pidió revisión. `evaluate` también imprime
 matrices de confusión (`component_confusion`, `baseline_confusion` y
 `hybrid_confusion`): cada fila es la etiqueta real y cada columna la propuesta.
+
+![Matriz de confusión de especialidad del clasificador híbrido](images/confusion-matrix-hybrid-classifier.png)
+
 El híbrido aumentó la exactitud global de especialidad frente a KNN y a la regla
 simple, pero su cobertura sin revisión bajó de 7/40 a 6/40 respecto de la regla
 simple. Las señales adicionales se seleccionaron después de analizar errores de
 estas mismas 40 etiquetas. Por ello, el 92,5 % es exploratorio y puede estar
 sobreajustado: no demuestra esa exactitud en casos nuevos ni respalda uso
 autónomo o clínico.
-
-El umbral KNN de 0,90 se aplica a la similitud del vecino más cercano y
-determina una marca de revisión; no es una probabilidad ni decide si las
-palabras clave tienen prioridad. En esta evaluación, el híbrido eligió
-palabras clave en 31 casos y KNN en 9. En esos 9, ninguno quedó bajo 0,90 y
-5 carecieron de una mayoría de tres vecinos; bajar el umbral a 0,85 no cambia
-esas propuestas ni sus marcas de revisión. Estos conteos solo describen esta
-muestra y no calibran el umbral para otros datos.
-
-También se evaluó `qwen3-embedding:8b` con un índice separado, las mismas
-etiquetas y el mismo procedimiento:
-
-| Métrica (40 casos) | embeddinggemma-2 | qwen3-embedding:8b |
-|---|---:|---:|
-| Especialidad exacta KNN | 57,5 % (23/40) | 62,5 % (25/40) |
-| Especialidad exacta híbrida | 92,5 % (37/40) | 85 % (34/40) |
-| Casos marcados para revisión | 34/40 | 34/40 |
-| Revisión de especialidad | 11/40 | 15/40 |
-| Urgentes clasificados como Regular | 0/8 | 0/8 |
-
-Con Qwen, los nueve casos en que el híbrido eligió KNN tuvieron similitudes
-entre 0,679 y 0,787; los nueve quedaron bajo el umbral de 0,90. Al simular
-0,70, dos de esos nueve no requerirían revisión de especialidad por el umbral
-ni por la votación, y ambos aciertan en esta muestra. Esto no basta para
-calibrar un umbral general: las similitudes de modelos distintos no son
-directamente comparables y las mismas etiquetas se usaron en el desarrollo.
-Se conserva 0,90 hasta contar con evaluación independiente.
-
-Para repetir la prueba con Qwen sin mezclar sus vectores con el índice
-predeterminado, usa una base distinta:
-
-```powershell
-uv run derivaciones evaluate --model qwen3-embedding:8b --database output\qwen-evaluacion.sqlite
-```
 
 ### Criterio para detener iteraciones
 
