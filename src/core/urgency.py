@@ -363,7 +363,11 @@ def combine_guide_and_semantic(
     return "Revisión humana", True
 
 
-def fallback_specialty(text: str) -> str:
+def fallback_specialty(
+    text: str,
+    *,
+    additional_keywords: dict[str, tuple[str, ...]] | None = None,
+) -> str:
     """Map redacted text to one specialty using deterministic keywords."""
     lowered = text.lower()
 
@@ -389,7 +393,10 @@ def fallback_specialty(text: str) -> str:
 
     matches: set[str] = set()
 
-    for specialty, keywords in SPECIALTY_KEYWORDS.items():
+    for specialty in ALLOWED_SPECIALTIES:
+        keywords = SPECIALTY_KEYWORDS.get(specialty, ())
+        if additional_keywords is not None:
+            keywords += additional_keywords.get(specialty, ())
         if any(has_positive_match(keyword) for keyword in keywords):
             matches.add(specialty)
 

@@ -248,6 +248,7 @@ def process_referral(
             specialty_proposal = select_specialty_proposal(
                 keyword_decision,
                 knn_result,
+                redacted,
             )
             knn_specialty = knn_result.specialty
             final_specialty = specialty_proposal.specialty
@@ -747,6 +748,7 @@ def run_evaluation(
                 hybrid_proposal = select_specialty_proposal(
                     baseline,
                     knn_result,
+                    redacted,
                 )
                 component_specialty = knn_result.specialty
                 component_urgency, guide_requires_review = (

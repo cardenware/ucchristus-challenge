@@ -59,6 +59,10 @@ REVIEW_REASON_EXPLANATIONS = {
         "Las reglas locales no determinaron claramente la especialidad; "
         "confirme la propuesta."
     ),
+    "specialty:additional_keyword": (
+        "Una señal adicional orienta la especialidad; confirme la "
+        "propuesta y su contexto."
+    ),
     "urgency:guide_requires_review": (
         "La guía de urgencia requiere una revisión humana para confirmar "
         "la prioridad propuesta."

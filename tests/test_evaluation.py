@@ -85,6 +85,42 @@ class TestReferralEvaluation(unittest.TestCase):
         self.assertEqual(result["_specialty_source"], "keyword")
         self.assertIn("Especialidad por palabras clave.", result["explicacion"])
 
+    def test_additional_keyword_requires_specialty_review(self):
+        provider = Mock()
+        provider.embed_query.return_value = [1.0]
+        index = Mock()
+        index.has_active_index.return_value = True
+        index.search.return_value = [
+            Neighbor(
+                referral_id=f"DER-{number}",
+                specialty="Cardiología",
+                urgency="Regular",
+                similarity=0.95 - number / 1000,
+            )
+            for number in range(5)
+        ]
+
+        result = process_referral(
+            "DER-QUERY",
+            "Reflujo ocasional tras las comidas.",
+            {},
+            index,
+            provider,
+        )
+
+        self.assertEqual(result["especialidad"], "Gastroenterología")
+        self.assertTrue(result["_specialty_requires_review"])
+        self.assertIn("specialty:additional_keyword", result["_review_reason"])
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "revision_revisores.csv"
+            write_review_output([result], output)
+            with output.open(encoding="utf-8", newline="") as handle:
+                row = next(csv.DictReader(handle))
+        self.assertEqual(
+            row["codigo_motivo_especialidad"], "specialty:additional_keyword"
+        )
+        self.assertTrue(row["motivo_especialidad"])
+
     @patch("src.utils.anonymizer._load_nlp")
     def test_ten_pii_referrals_leave_no_contact_values(self, load_nlp):
         load_nlp.return_value.return_value = SimpleNamespace(ents=[])

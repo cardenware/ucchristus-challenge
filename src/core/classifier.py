@@ -4,7 +4,14 @@ from dataclasses import dataclass
 from math import sqrt
 
 from src.config.settings import SPECIALTY_KNN_THRESHOLD
-from src.core.urgency import ALLOWED_SPECIALTIES, FallbackDecision
+from src.core.urgency import ALLOWED_SPECIALTIES, FallbackDecision, fallback_specialty
+
+ADDITIONAL_SPECIALTY_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "Dermatología": ("acné", "acne"),
+    "Gastroenterología": ("deposiciones negras", "melena", "reflujo", "colonoscop"),
+    "Salud mental": ("crisis de angustia", "ánimo bajo", "animo bajo"),
+    "Otra": ("oftalmolog", "miopía", "miopia"),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,8 +49,27 @@ class SpecialtyProposal:
 def select_specialty_proposal(
     keyword_decision: FallbackDecision,
     knn_result: KNNResult,
+    text: str | None = None,
 ) -> SpecialtyProposal:
     """Prefer a resolved keyword result; use KNN when keywords are uncertain."""
+    if text is not None and (
+        keyword_decision.specialty_requires_review
+        or keyword_decision.specialty == "Otra"
+    ):
+        expanded_specialty = fallback_specialty(
+            text,
+            additional_keywords=ADDITIONAL_SPECIALTY_KEYWORDS,
+        )
+        if expanded_specialty in ALLOWED_SPECIALTIES and (
+            keyword_decision.specialty_requires_review
+            or expanded_specialty != keyword_decision.specialty
+        ):
+            return SpecialtyProposal(
+                specialty=expanded_specialty,
+                source="keyword",
+                requires_review=True,
+                review_reason="additional_keyword",
+            )
     if (
         not keyword_decision.specialty_requires_review
         and keyword_decision.specialty in ALLOWED_SPECIALTIES

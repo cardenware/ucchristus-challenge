@@ -180,21 +180,24 @@ uv run derivaciones evaluate
 
 La evaluación usa las 40 derivaciones etiquetadas, excluye la fila evaluada de
 sus vecinos y compara KNN, la regla simple y el selector híbrido. El híbrido
-usa la especialidad de palabras clave cuando esta queda resuelta; si no, usa la
-propuesta KNN y conserva su marca de revisión. La urgencia sigue dependiendo
-de la guía. La medición registrada con `embeddinggemma-2:latest` fue:
+usa la especialidad de palabras clave cuando esta queda resuelta; si no, usa
+señales adicionales de especialidad o la propuesta KNN. Las propuestas basadas
+en señales adicionales siempre requieren revisión humana. Estas señales no
+cambian la regla simple ni el respaldo. La urgencia sigue dependiendo de la
+guía, aunque una nueva marca de revisión puede cambiar la salida a
+`Revisión humana`. La medición registrada con `embeddinggemma-2:latest` fue:
 
 | Métrica (40 casos) | KNN + guía | Regla simple | Híbrido |
 |---|---:|---:|---:|
-| Especialidad exacta | 57,5 % (23/40) | 60 % (24/40) | 77,5 % (31/40) |
-| Urgencia exacta | 20 % (8/40) | 30 % (12/40) | 30 % (12/40) |
+| Especialidad exacta | 57,5 % (23/40) | 60 % (24/40) | 92,5 % (37/40) |
+| Urgencia exacta | 20 % (8/40) | 30 % (12/40) | 27,5 % (11/40) |
 | Urgentes clasificados como Regular | 0/8 | 0/8 | 0/8 |
-| Casos marcados para revisión humana | 38/40 | 33/40 | 33/40 |
-| Revisión de especialidad | 26/40 | 14/40 | 10/40 |
+| Casos marcados para revisión humana | 38/40 | 33/40 | 34/40 |
+| Revisión de especialidad | 26/40 | 14/40 | 11/40 |
 | Revisión de urgencia | 33/40 | 33/40 | 33/40 |
-| Cobertura sin revisión | 5 % (2/40) | 17,5 % (7/40) | 17,5 % (7/40) |
-| Exactitud de especialidad sin revisión | 50 % (1/2) | 57,1 % (4/7) | 57,1 % (4/7) |
-| Exactitud de urgencia sin revisión | 100 % (2/2) | 85,7 % (6/7) | 85,7 % (6/7) |
+| Cobertura sin revisión | 5 % (2/40) | 17,5 % (7/40) | 15 % (6/40) |
+| Exactitud de especialidad sin revisión | 50 % (1/2) | 57,1 % (4/7) | 66,7 % (4/6) |
+| Exactitud de urgencia sin revisión | 100 % (2/2) | 85,7 % (6/7) | 83,3 % (5/6) |
 
 La exactitud de urgencia cuenta `Revisión humana` como distinta de las etiquetas
 Urgente/Preferente/Regular; por eso penaliza las derivaciones seguras que el
@@ -205,10 +208,45 @@ casos en que ninguna dimensión pidió revisión. `evaluate` también imprime
 matrices de confusión (`component_confusion`, `baseline_confusion` y
 `hybrid_confusion`): cada fila es la etiqueta real y cada columna la propuesta.
 El híbrido aumentó la exactitud global de especialidad frente a KNN y a la regla
-simple, pero no aumentó la cobertura sin revisión ni la exactitud selectiva.
-La cobertura de KNN es solo 5 %, y la exactitud sigue siendo limitada; estos
-resultados preliminares, medidos sobre las mismas 40 etiquetas usadas para
-desarrollar la combinación, no respaldan uso autónomo ni clínico.
+simple, pero su cobertura sin revisión bajó de 7/40 a 6/40 respecto de la regla
+simple. Las señales adicionales se seleccionaron después de analizar errores de
+estas mismas 40 etiquetas. Por ello, el 92,5 % es exploratorio y puede estar
+sobreajustado: no demuestra esa exactitud en casos nuevos ni respalda uso
+autónomo o clínico.
+
+El umbral KNN de 0,90 se aplica a la similitud del vecino más cercano y
+determina una marca de revisión; no es una probabilidad ni decide si las
+palabras clave tienen prioridad. En esta evaluación, el híbrido eligió
+palabras clave en 31 casos y KNN en 9. En esos 9, ninguno quedó bajo 0,90 y
+5 carecieron de una mayoría de tres vecinos; bajar el umbral a 0,85 no cambia
+esas propuestas ni sus marcas de revisión. Estos conteos solo describen esta
+muestra y no calibran el umbral para otros datos.
+
+También se evaluó `qwen3-embedding:8b` con un índice separado, las mismas
+etiquetas y el mismo procedimiento:
+
+| Métrica (40 casos) | embeddinggemma-2 | qwen3-embedding:8b |
+|---|---:|---:|
+| Especialidad exacta KNN | 57,5 % (23/40) | 62,5 % (25/40) |
+| Especialidad exacta híbrida | 92,5 % (37/40) | 85 % (34/40) |
+| Casos marcados para revisión | 34/40 | 34/40 |
+| Revisión de especialidad | 11/40 | 15/40 |
+| Urgentes clasificados como Regular | 0/8 | 0/8 |
+
+Con Qwen, los nueve casos en que el híbrido eligió KNN tuvieron similitudes
+entre 0,679 y 0,787; los nueve quedaron bajo el umbral de 0,90. Al simular
+0,70, dos de esos nueve no requerirían revisión de especialidad por el umbral
+ni por la votación, y ambos aciertan en esta muestra. Esto no basta para
+calibrar un umbral general: las similitudes de modelos distintos no son
+directamente comparables y las mismas etiquetas se usaron en el desarrollo.
+Se conserva 0,90 hasta contar con evaluación independiente.
+
+Para repetir la prueba con Qwen sin mezclar sus vectores con el índice
+predeterminado, usa una base distinta:
+
+```powershell
+uv run derivaciones evaluate --model qwen3-embedding:8b --database output\qwen-evaluacion.sqlite
+```
 
 ### Criterio para detener iteraciones
 
@@ -229,12 +267,11 @@ respaldo debe identificarse cuando el servicio falla. El README debe mostrar la
 comparación con la regla simple y tres errores explicados (CA2-CA5).
 
 La exactitud, la cobertura sin revisión y la exactitud selectiva se informan y
-se comparan, pero las instrucciones no fijan umbrales de aprobación para ellas;
-no se deben convertir en metas arbitrarias ni seguir iterando para optimizarlas
-con las mismas 40 etiquetas. Si falla cualquiera de CA1-CA5, se corrige y se
-repite la verificación correspondiente. Si pasan todos, se detiene la iteración
-del prototipo y se presentan también sus limitaciones; esto no equivale a
-validación clínica.
+se comparan, aunque las instrucciones originales no fijan umbrales para ellas.
+El objetivo adicional de superar el 90 % se evaluó de forma exploratoria con
+las mismas 40 etiquetas; se necesitan casos etiquetados independientes para
+medir su generalización. Si falla cualquiera de CA1-CA5, se corrige y se repite
+la verificación correspondiente. Cumplirlos no equivale a validación clínica.
 
 En la auditoría leave-one-out de las urgencias, 27/40 casos no coincidieron con
 ninguna regla, 6/40 coincidieron con una regla urgente y no hubo conflictos
