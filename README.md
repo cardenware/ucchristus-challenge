@@ -1,7 +1,7 @@
 # Derivaciones CLI
 
 Este prototipo procesa derivaciones médicas ficticias y propone especialidad,
-urgencia y una explicación breve. No toma la decisión clínica final.
+urgencia y una explicación breve.
 
 ## Organización del código
 
@@ -95,10 +95,6 @@ ollama list
 
 La salida debe incluir `embeddinggemma-2:latest`.
 
-El modelo `gemma4:12b` no participa en la clasificación ni en la generación
-de embeddings. Puede existir en el equipo, pero no es necesario para ejecutar
-este proyecto.
-
 ## Preparar el proyecto
 
 Desde la raíz del repositorio, sincroniza las dependencias existentes:
@@ -157,11 +153,6 @@ Sus columnas son `derivacion_id`, `urgencia`, `requiere_revision`,
 El lote solo devuelve éxito si ambos archivos se pudieron generar. Si la
 escritura de cualquiera falla, el comando devuelve un error; no uses un archivo
 auxiliar anterior como resultado del lote fallido.
-
-Si Ollama no responde o el modelo no está instalado, el sistema aplica la regla
-determinística local y registra el uso de respaldo en las tablas de diagnóstico
-SQLite. En el CSV, la explicación comienza con `Respaldo local.` cuando se usó
-esa ruta.
 
 ## Consultar una derivación
 
@@ -272,7 +263,5 @@ Tres errores de especialidad de KNN observados:
 | DER-021 | Salud mental | Gastroenterología | Salud mental | El motivo es depresión estable. La regla simple encuentra esa palabra, mientras que los textos plantilla compartidos con otros casos dominan la votación de vecinos. |
 | DER-028 | Salud mental | Traumatología | Salud mental | La derivación pide manejo del estrés laboral. La palabra clave permite acertar, pero los vecinos no alcanzan una mayoría clara y producen una especialidad incorrecta. |
 
-Las cifras dependen de este conjunto ficticio y pequeño. La revisión humana
-reduce el riesgo de aceptar una propuesta incierta, pero no compensa la baja
-exactitud ni reemplaza la revisión del personal clínico. La confianza es una
-similitud coseno, no una probabilidad.
+Las cifras dependen de este conjunto pequeño y no es posible verificar si por algún motivo el modelo ha quedado sobreajustado. La revisión humana
+reduce el riesgo de aceptar una propuesta incierta, pero no compensa la baja exactitud ni reemplaza la revisión del personal clínico.
