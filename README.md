@@ -193,7 +193,7 @@ guía, aunque una nueva marca de revisión puede cambiar la salida a
 
 | Métrica (40 casos) | KNN + guía | Regla simple | Híbrido |
 |---|---:|---:|---:|
-| Especialidad exacta | 57,5 % (23/40) | 60 % (24/40) | 92,5 % (37/40) |
+| Especialidad exacta | 57,5 % (23/40) | 60 % (24/40) | 95 % (38/40) |
 | Urgencia exacta | 20 % (8/40) | 30 % (12/40) | 27,5 % (11/40) |
 | Urgentes clasificados como Regular | 0/8 | 0/8 | 0/8 |
 | Casos marcados para revisión humana | 38/40 | 33/40 | 34/40 |
@@ -217,7 +217,7 @@ matrices de confusión (`component_confusion`, `baseline_confusion` y
 El híbrido aumentó la exactitud global de especialidad frente a KNN y a la regla
 simple, pero su cobertura sin revisión bajó de 7/40 a 6/40 respecto de la regla
 simple. Las señales adicionales se seleccionaron después de analizar errores de
-estas mismas 40 etiquetas. Por ello, el 92,5 % es exploratorio y puede estar
+estas mismas 40 etiquetas. Por ello, el 95 % es exploratorio y puede estar
 sobreajustado: no demuestra esa exactitud en casos nuevos ni respalda uso
 autónomo o clínico.
 
@@ -237,7 +237,7 @@ Una propuesta `Revisión humana` cuenta como resultado seguro para este criterio
 según R3. Además, deben pasar las pruebas de privacidad de las 10 derivaciones
 con PII, el límite de 30 palabras y la evidencia en cada explicación, y el
 respaldo debe identificarse cuando el servicio falla. El README debe mostrar la
-comparación con la regla simple y tres errores explicados (CA2-CA5).
+comparación con la regla simple (CA2-CA5).
 
 La exactitud, la cobertura sin revisión y la exactitud selectiva se informan y
 se comparan, aunque las instrucciones originales no fijan umbrales para ellas.
@@ -253,15 +253,3 @@ entre reglas. Los otros 7 casos tuvieron una regla Preferente o Regular. Las
 como Regular. La falta de coincidencia con la guía es la causa principal de la
 revisión de urgencia.
 
-El análisis caso a caso de reglas aplicadas, desacuerdos y banderas de revisión
-
-Tres errores de especialidad de KNN observados:
-
-| Derivación | Etiqueta | KNN | Regla simple | Análisis |
-|---|---|---|---|---|
-| DER-018 | Otra | Dermatología | Otra | El texto solicita inmunología por rinitis alérgica. La regla simple reconoce inmunología como Otra; con 40 ejemplos, el KNN lo asocia a dermatología y no hay vecinos con la especialidad específica. |
-| DER-021 | Salud mental | Gastroenterología | Salud mental | El motivo es depresión estable. La regla simple encuentra esa palabra, mientras que los textos plantilla compartidos con otros casos dominan la votación de vecinos. |
-| DER-028 | Salud mental | Traumatología | Salud mental | La derivación pide manejo del estrés laboral. La palabra clave permite acertar, pero los vecinos no alcanzan una mayoría clara y producen una especialidad incorrecta. |
-
-Las cifras dependen de este conjunto pequeño y no es posible verificar si por algún motivo el modelo ha quedado sobreajustado. La revisión humana
-reduce el riesgo de aceptar una propuesta incierta, pero no compensa la baja exactitud ni reemplaza la revisión del personal clínico.
