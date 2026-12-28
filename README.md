@@ -151,8 +151,7 @@ Sus columnas son `derivacion_id`, `urgencia`, `requiere_revision`,
 `motivo_adicional` y `reglas_urgencia`.
 
 El lote solo devuelve éxito si ambos archivos se pudieron generar. Si la
-escritura de cualquiera falla, el comando devuelve un error; no uses un archivo
-auxiliar anterior como resultado del lote fallido.
+escritura de cualquiera falla, el comando devuelve un error.
 
 ## Consultar una derivación
 
@@ -218,8 +217,7 @@ El híbrido aumentó la exactitud global de especialidad frente a KNN y a la reg
 simple, pero su cobertura sin revisión bajó de 7/40 a 6/40 respecto de la regla
 simple. Las señales adicionales se seleccionaron después de analizar errores de
 estas mismas 40 etiquetas. Por ello, el 95 % es exploratorio y puede estar
-sobreajustado: no demuestra esa exactitud en casos nuevos ni respalda uso
-autónomo o clínico.
+sobreajustado.
 
 ### Criterio para detener iteraciones
 
